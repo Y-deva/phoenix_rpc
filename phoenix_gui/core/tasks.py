@@ -32,11 +32,22 @@ class Task(QRunnable):
         try:
             result = self.function(*self.args, **self.kwargs)
         except Exception as exc:  # noqa: BLE001 - background boundary
-            self.signals.failed.emit(exc)
+            self._emit(self.signals.failed, exc)
         else:
-            self.signals.finished.emit(result)
+            self._emit(self.signals.finished, result)
         finally:
-            self.signals.done.emit()
+            self._emit(self.signals.done)
+
+    @staticmethod
+    def _emit(signal, value=None) -> None:
+        """Emit without crashing when the window was closed meanwhile."""
+        try:
+            if value is None:
+                signal.emit()
+            else:
+                signal.emit(value)
+        except RuntimeError:
+            pass
 
 
 _ACTIVE: set[Task] = set()

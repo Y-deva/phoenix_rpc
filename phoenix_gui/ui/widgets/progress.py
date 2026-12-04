@@ -22,7 +22,7 @@ class Spinner(QWidget):
     """A small indeterminate arc used while work is running."""
 
     def __init__(
-        self, size: int = 18, color: str = "#FF8A3D", parent: QWidget | None = None
+        self, size: int = 18, color: str = "#E6EAF0", parent: QWidget | None = None
     ) -> None:
         """Initialize the Spinner instance."""
         super().__init__(parent)
@@ -133,7 +133,7 @@ class BusyIndicator(QWidget):
     def __init__(
         self,
         text: str = "Загрузка...",
-        color: str = "#FF8A3D",
+        color: str = "#E6EAF0",
         parent: QWidget | None = None,
     ) -> None:
         """Initialize the BusyIndicator instance."""

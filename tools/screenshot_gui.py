@@ -15,6 +15,11 @@ import tempfile
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if os.name == "nt":
+    os.environ.setdefault(
+        "QT_QPA_FONTDIR",
+        str(Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"),
+    )
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PyQt6.QtTest import QTest  # noqa: E402

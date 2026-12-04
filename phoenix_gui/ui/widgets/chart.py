@@ -139,7 +139,7 @@ class ChartPanel(QFrame):
         if not values:
             self.show_message(self._tr("Недостаточно данных для графика"))
             return
-        accent = accent or self._tokens.get("accent", "#FF8A3D")
+        accent = accent or self._tokens.get("accent", "#E6EAF0")
         self.canvas.clear()
         axes = self.canvas.axes
         x = list(range(len(values)))
@@ -153,6 +153,86 @@ class ChartPanel(QFrame):
             lambda value, _pos: format_amount(value, trim=True)
         )
         axes.set_ylabel(unit, color=self._muted_color(), fontsize=8, labelpad=6)
+        self.canvas.figure.tight_layout(pad=0.6)
+        self.canvas.draw_idle()
+
+    def plot_balance_history(
+        self,
+        labels: Sequence[str],
+        values: Sequence[float],
+        accent: str | None = None,
+        unit: str = "NVC",
+    ) -> None:
+        """Draw the persisted daily balance history as a step-like line."""
+        if not values:
+            self.show_message(self._tr("История баланса пока пуста"))
+            return
+        accent = accent or self._tokens.get("accent", "#E6EAF0")
+        self.canvas.clear()
+        axes = self.canvas.axes
+        x = list(range(len(values)))
+        axes.plot(x, list(values), color=accent, linewidth=1.9, solid_capstyle="round")
+        axes.fill_between(x, list(values), color=accent, alpha=0.10)
+        axes.scatter([x[-1]], [values[-1]], color=accent, s=16, zorder=3)
+        axes.annotate(
+            format_amount(values[-1], trim=True),
+            xy=(x[-1], values[-1]),
+            xytext=(6, 6),
+            textcoords="offset points",
+            color=accent,
+            fontsize=8,
+        )
+        axes.set_xlim(0, max(1, len(values) - 1))
+        self._style_axes(axes)
+        self._set_x_labels(axes, labels)
+        axes.yaxis.set_major_formatter(
+            lambda value, _pos: format_amount(value, trim=True)
+        )
+        axes.set_ylabel(unit, color=self._muted_color(), fontsize=8, labelpad=6)
+        self.canvas.figure.tight_layout(pad=0.6)
+        self.canvas.draw_idle()
+
+    def plot_market(
+        self,
+        labels: Sequence[str],
+        prices: Sequence[float],
+        volumes: Sequence[float],
+        accent: str | None = None,
+    ) -> None:
+        """Draw the price line with a faint volume histogram behind it."""
+        if not prices:
+            self.show_message(self._tr("Курс NovaCoin пока недоступен"))
+            return
+        accent = accent or self._tokens.get("accent", "#E6EAF0")
+        self.canvas.clear()
+        axes = self.canvas.axes
+        volume_axes = axes.twinx()
+        x = list(range(len(prices)))
+        volume_axes.bar(
+            x,
+            [max(0.0, float(value)) for value in volumes],
+            color=self._tokens.get("muted", "#A7B1C2"),
+            width=0.68,
+            alpha=0.16,
+            linewidth=0,
+        )
+        volume_axes.set_yticks([])
+        volume_axes.set_ylim(0, max(1e-9, max(volumes, default=0.0) * 3.4))
+        for side in ("top", "right", "left", "bottom"):
+            volume_axes.spines[side].set_visible(False)
+        axes.plot(x, list(prices), color=accent, linewidth=1.9, zorder=3)
+        axes.fill_between(x, list(prices), color=accent, alpha=0.07, zorder=2)
+        axes.scatter([x[-1]], [prices[-1]], color=accent, s=16, zorder=4)
+        axes.set_xlim(0, max(1, len(prices) - 1))
+        self._style_axes(axes)
+        self._set_x_labels(axes, labels)
+        axes.yaxis.set_major_formatter(
+            lambda value, _pos: (
+                f"{value:,.6f}" if abs(value) < 1 else f"{value:,.2f}"
+            )
+        )
+        axes.tick_params(axis="y", labelsize=7)
+        axes.set_ylabel("USD", color=self._muted_color(), fontsize=8, labelpad=6)
         self.canvas.figure.tight_layout(pad=0.6)
         self.canvas.draw_idle()
 
@@ -270,7 +350,7 @@ class ChartPanel(QFrame):
         if not visible:
             self.show_message(self._tr("Недостаточно данных по адресам"))
             return
-        accent = accent or self._tokens.get("accent", "#FF8A3D")
+        accent = accent or self._tokens.get("accent", "#E6EAF0")
         self.canvas.clear()
         axes = self.canvas.axes
         labels = [label for label, _value in visible]
@@ -335,7 +415,7 @@ class ChartPanel(QFrame):
 class Sparkline(QWidget):
     """A compact painted trend line for metric cards."""
 
-    def __init__(self, parent: QWidget | None = None, color: str = "#FF8A3D") -> None:
+    def __init__(self, parent: QWidget | None = None, color: str = "#E6EAF0") -> None:
         """Initialize the Sparkline instance."""
         super().__init__(parent)
         self._values: list[float] = []

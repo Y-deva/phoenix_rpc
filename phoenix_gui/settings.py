@@ -14,9 +14,11 @@ from typing import Any
 from PyQt6.QtCore import QByteArray, QObject, QSettings, QStandardPaths, pyqtSignal
 
 from .core.config import ProjectConfig
+from .core.security import SecretVault, VaultError
 
 APP_ORGANIZATION = "Phoenix"
 APP_NAME = "Phoenix Wallet"
+VAULT_PROXY_PASSWORD_KEY = "proxy_password"
 
 VERBOSITY_MINIMAL = 0
 VERBOSITY_STANDARD = 1
@@ -34,7 +36,11 @@ DEFAULTS: dict[str, Any] = {
     "appearance/translations_dir": "",
     "appearance/density": "comfortable",
     "appearance/font_scale": 100,
+    "appearance/ascii_coin": True,
     "privacy/hidden": False,
+    "privacy/auto_hide": True,
+    "privacy/screenshot_protection": True,
+    "security/auto_lock_minutes": 15,
     "behavior/refresh_seconds": 20,
     "behavior/chart_days": 30,
     "behavior/confirm_send": True,
@@ -80,7 +86,10 @@ class Settings(QObject):
     projectChanged = pyqtSignal()
 
     def __init__(
-        self, path: str | Path | None = None, parent: QObject | None = None
+        self,
+        path: str | Path | None = None,
+        parent: QObject | None = None,
+        vault: "SecretVault | None" = None,
     ) -> None:
         """Initialize the Settings instance."""
         super().__init__(parent)
@@ -89,11 +98,21 @@ class Settings(QObject):
         self._store = QSettings(str(self._path), QSettings.Format.IniFormat)
         self._project: ProjectConfig | None = None
         self._loading = False
+        self._vault = vault
 
     @property
     def path(self) -> Path:
         """Return the settings file location."""
         return self._path
+
+    @property
+    def vault(self) -> "SecretVault | None":
+        """Return the encrypted secrets vault, when one is attached."""
+        return self._vault
+
+    def attach_vault(self, vault: "SecretVault | None") -> None:
+        """Bind the encrypted secrets store used for the proxy password."""
+        self._vault = vault
 
     def sync(self) -> None:
         """Flush pending changes to disk."""
@@ -114,6 +133,10 @@ class Settings(QObject):
 
     def get(self, key: str, default: Any = None) -> Any:
         """Read a value, falling back to the built-in defaults."""
+        if key == VAULT_PROXY_PASSWORD_KEY:
+            vault_password = self._vault_secret_value()
+            if vault_password is not None:
+                return vault_password
         fallback = DEFAULTS.get(key, default)
         value = self._store.value(key, fallback)
         if isinstance(fallback, bool):
@@ -124,6 +147,18 @@ class Settings(QObject):
             except (TypeError, ValueError):
                 return fallback
         return value
+
+    def _vault_secret_value(self) -> str | None:
+        """Return the vaulted proxy password, or None when no vault exists."""
+        vault = self._vault
+        if vault is None or not vault.configured:
+            return None
+        if vault.is_locked:
+            return ""
+        try:
+            return str(vault.get_secret(VAULT_PROXY_PASSWORD_KEY, "") or "")
+        except VaultError:
+            return ""
 
     def set_many(
         self,
@@ -149,6 +184,22 @@ class Settings(QObject):
 
     def set(self, key: str, value: Any, emit: bool = True) -> None:
         """Store a value and notify listeners when it actually changed."""
+        if key == VAULT_PROXY_PASSWORD_KEY and self._vault is not None and self._vault.configured:
+            if self._vault.is_locked:
+                return
+            previous = self.get(key)
+            if previous == value:
+                return
+            try:
+                self._vault.set_secret(VAULT_PROXY_PASSWORD_KEY, str(value))
+            except VaultError:
+                return
+            if self._store.contains(key):
+                self._store.remove(key)
+                self._store.sync()
+            if emit and not self._loading:
+                self.changed.emit(key, str(value))
+            return
         previous = self.get(key)
         if isinstance(previous, bool):
             value = self._to_bool(value, previous)
@@ -162,6 +213,22 @@ class Settings(QObject):
         self._store.setValue(key, value)
         if emit and not self._loading:
             self.changed.emit(key, value)
+
+    def migrate_proxy_password_to_vault(self) -> bool:
+        """Move a plaintext proxy password into the unlocked vault."""
+        vault = self._vault
+        if vault is None or not vault.configured or vault.is_locked:
+            return False
+        plaintext = str(self._store.value(VAULT_PROXY_PASSWORD_KEY, "") or "")
+        if plaintext:
+            try:
+                vault.set_secret(VAULT_PROXY_PASSWORD_KEY, plaintext)
+            except VaultError:
+                return False
+        if self._store.contains(VAULT_PROXY_PASSWORD_KEY):
+            self._store.remove(VAULT_PROXY_PASSWORD_KEY)
+            self._store.sync()
+        return True
 
     @staticmethod
     def _to_bool(value: Any, default: bool = False) -> bool:
@@ -203,6 +270,19 @@ class Settings(QObject):
                 "daemon/datadir": str(project.default_datadir),
             }
             for key, value in mapping.items():
+                if (
+                    key == VAULT_PROXY_PASSWORD_KEY
+                    and self._vault is not None
+                    and self._vault.configured
+                ):
+                    if value and not self._vault.is_locked:
+                        try:
+                            self._vault.set_secret(key, str(value))
+                        except VaultError:
+                            pass
+                    if self._store.contains(key):
+                        self._store.remove(key)
+                    continue
                 if force or not self._store.contains(key) or not self._store.value(key):
                     self._store.setValue(key, value)
             self._store.sync()
@@ -225,6 +305,73 @@ class Settings(QObject):
             user = user or self._project.proxy_user
             password = password or self._project.proxy_password
         return url or "http://127.0.0.1:16666", user, password
+
+    # Encrypted vault ------------------------------------------------
+    def _ensure_vault(self) -> SecretVault:
+        if self._vault is None:
+            self._vault = SecretVault(self._path.parent / "secrets.vault")
+        return self._vault
+
+    @property
+    def vault_configured(self) -> bool:
+        """Return whether a password-protected vault exists."""
+        vault = self._vault
+        return bool(vault is not None and vault.configured)
+
+    @property
+    def vault_unlocked(self) -> bool:
+        """Return whether the vault exists and its key is in memory."""
+        vault = self._vault
+        return bool(vault is not None and vault.configured and vault.unlocked)
+
+    def create_vault(self, password: str) -> None:
+        """Create a vault and move the plaintext proxy password inside."""
+        vault = self._ensure_vault()
+        if vault.configured:
+            raise VaultError("Хранилище уже создано")
+        plaintext = str(self._store.value(VAULT_PROXY_PASSWORD_KEY, "") or "")
+        vault.create(
+            password,
+            {VAULT_PROXY_PASSWORD_KEY: plaintext} if plaintext else None,
+        )
+        if self._store.contains(VAULT_PROXY_PASSWORD_KEY):
+            self._store.remove(VAULT_PROXY_PASSWORD_KEY)
+            self._store.sync()
+        self.changed.emit("security/vault", True)
+
+    def unlock_vault(self, password: str) -> bool:
+        """Unlock the vault; False means a wrong password."""
+        vault = self._vault
+        if vault is None or not vault.configured:
+            return False
+        unlocked = vault.unlock(password)
+        if unlocked:
+            self.changed.emit("security/vault", True)
+        return unlocked
+
+    def change_vault_password(self, old_password: str, new_password: str) -> bool:
+        """Re-encrypt the vault with a new password; False means wrong old one."""
+        vault = self._vault
+        if vault is None or not vault.configured:
+            return False
+        changed = vault.change_password(old_password, new_password)
+        if changed:
+            self.changed.emit("security/vault", True)
+        return changed
+
+    def lock_vault(self) -> None:
+        """Wipe the derived key and plaintext secrets from memory."""
+        vault = self._vault
+        if vault is not None:
+            vault.lock()
+        self.changed.emit("security/vault", False)
+
+    def remove_vault(self) -> None:
+        """Delete the encrypted envelope.  Secrets become unrecoverable."""
+        vault = self._vault
+        if vault is not None:
+            vault.remove()
+        self.changed.emit("security/vault", False)
 
     # Appearance -----------------------------------------------------
     @property
@@ -348,6 +495,47 @@ class Settings(QObject):
     def font_scale(self, value: int) -> None:
         """Set the font_scale value."""
         self.set("appearance/font_scale", max(80, min(140, int(value))))
+
+    # Privacy and security --------------------------------------------
+    @property
+    def ascii_coin(self) -> bool:
+        """Return whether the ASCII coin backdrop is enabled."""
+        return bool(self.get("appearance/ascii_coin"))
+
+    @ascii_coin.setter
+    def ascii_coin(self, value: bool) -> None:
+        """Enable or disable the ASCII coin backdrop."""
+        self.set("appearance/ascii_coin", bool(value))
+
+    @property
+    def privacy_auto_hide(self) -> bool:
+        """Return whether sensitive data hides when the window loses focus."""
+        return bool(self.get("privacy/auto_hide"))
+
+    @privacy_auto_hide.setter
+    def privacy_auto_hide(self, value: bool) -> None:
+        """Set the privacy/auto_hide value."""
+        self.set("privacy/auto_hide", bool(value))
+
+    @property
+    def screenshot_protection(self) -> bool:
+        """Return whether the window opts out of Windows capture."""
+        return bool(self.get("privacy/screenshot_protection"))
+
+    @screenshot_protection.setter
+    def screenshot_protection(self, value: bool) -> None:
+        """Set the privacy/screenshot_protection value."""
+        self.set("privacy/screenshot_protection", bool(value))
+
+    @property
+    def auto_lock_minutes(self) -> int:
+        """Return the idle auto-lock timeout; zero disables it."""
+        return max(0, min(120, int(self.get("security/auto_lock_minutes"))))
+
+    @auto_lock_minutes.setter
+    def auto_lock_minutes(self, value: int) -> None:
+        """Set the security/auto_lock_minutes value."""
+        self.set("security/auto_lock_minutes", max(0, min(120, int(value))))
 
     # Behavior -------------------------------------------------------
     @property

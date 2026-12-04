@@ -9,6 +9,8 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PyQt6.QtCore import QThreadPool  # noqa: E402
+
 from phoenix_gui.core.config import ProjectConfig, load_project_config  # noqa: E402
 from phoenix_gui.demo import DemoService  # noqa: E402
 from phoenix_gui.settings import Settings  # noqa: E402
@@ -38,8 +40,9 @@ def demo() -> DemoService:
 
 
 @pytest.fixture()
-def window(qtbot, qapp, settings: Settings, project: ProjectConfig, demo: DemoService):
+def window(qtbot, qapp, settings: Settings, project: ProjectConfig, demo: DemoService, monkeypatch):
     """Main window wired to the demo service."""
+    monkeypatch.setenv("PHOENIX_MARKET_OFFLINE", "1")
     themes = ThemeManager(settings, qapp)
     themes.apply("phoenix")
     widget = MainWindow(project, settings, demo, themes, demo=True)
@@ -49,3 +52,4 @@ def window(qtbot, qapp, settings: Settings, project: ProjectConfig, demo: DemoSe
     yield widget
     widget._save_geometry()
     widget.close()
+    QThreadPool.globalInstance().waitForDone(5000)

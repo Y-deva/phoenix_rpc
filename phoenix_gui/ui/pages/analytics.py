@@ -271,7 +271,7 @@ class AnalyticsPage(ScrollPage):
         top_short = [(shorten_address(address, 6, 4), value) for address, value in top]
         if top_short:
             self.addresses_chart.plot_top_addresses(
-                top_short, self.tokens.get("accent", "#FF8A3D")
+                top_short, self.tokens.get("accent", "#E6EAF0")
             )
         else:
             self.addresses_chart.show_message("Адреса в истории не найдены")

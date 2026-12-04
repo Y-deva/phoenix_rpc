@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from . import __app_name__, __version__
 from .core.config import load_project_config
+from .core.security import RedactionFilter, SecretVault
 from .demo import DemoService
 from .rpc.client import RPCClient
 from .rpc.service import WalletService
@@ -80,8 +81,10 @@ def setup_logging(level: str) -> Path | None:
     formatter = logging.Formatter(
         "%(asctime)s %(levelname)s %(name)s: %(message)s", "%Y-%m-%d %H:%M:%S"
     )
+    redaction = RedactionFilter()
     stream = logging.StreamHandler(sys.stderr)
     stream.setFormatter(formatter)
+    stream.addFilter(redaction)
     root.addHandler(stream)
     log_path: Path | None = None
     data_dir = QStandardPaths.writableLocation(
@@ -95,6 +98,7 @@ def setup_logging(level: str) -> Path | None:
             log_path, maxBytes=1_500_000, backupCount=3, encoding="utf-8"
         )
         handler.setFormatter(formatter)
+        handler.addFilter(redaction)
         root.addHandler(handler)
     return log_path
 
@@ -139,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
 
     project = load_project_config(args.project)
     settings = Settings()
+    settings.attach_vault(SecretVault(settings.path.parent / "secrets.vault"))
     if args.reset_settings:
         settings.reset()
     settings.bootstrap(project)

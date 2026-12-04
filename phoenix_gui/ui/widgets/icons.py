@@ -368,7 +368,7 @@ def brand_mark(theme, size: int = 36) -> QPixmap:
     font.setPixelSize(22)
     font.setWeight(QFont.Weight.Bold)
     painter.setFont(font)
-    painter.drawText(QRectF(0, 0, 40, 40), Qt.AlignmentFlag.AlignCenter, "P")
+    painter.drawText(QRectF(0, 0, 40, 40), Qt.AlignmentFlag.AlignCenter, "N")
     painter.end()
     pixmap.setDevicePixelRatio(float(scale))
     return pixmap

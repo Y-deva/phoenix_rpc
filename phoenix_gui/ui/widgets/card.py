@@ -190,7 +190,7 @@ class StatCard(Card):
         value: str = "0",
         caption: str = "",
         icon_name: str = "wallet",
-        accent: str = "#FF8A3D",
+        accent: str = "#E6EAF0",
         parent: QWidget | None = None,
     ) -> None:
         """Initialize the StatCard instance."""

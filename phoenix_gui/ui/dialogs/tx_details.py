@@ -59,7 +59,7 @@ class TxDetailsDialog(QDialog):
         badge = QLabel()
         color = {
             "receive": self._tokens.get("positive", "#4ED19E"),
-            "send": self._tokens.get("accent", "#FF8A3D"),
+            "send": self._tokens.get("accent", "#E6EAF0"),
             "mine": self._tokens.get("warning", "#F3C969"),
             "immature": self._tokens.get("warning", "#F3C969"),
         }.get(transaction.kind, self._tokens.get("muted", "#A7B1C2"))

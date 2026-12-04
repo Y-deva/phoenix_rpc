@@ -7,6 +7,7 @@ from decimal import Decimal
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -16,6 +17,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...core.formatting import format_nvc, shorten_address
+from ...core.security import TransactionRisk, address_similarity
 from ..widgets.card import Divider, KeyValueRow, Pill
 from ..widgets.icons import icon
 
@@ -32,6 +34,8 @@ class ConfirmSendDialog(QDialog):
         comment: str,
         input_count: int,
         expert: bool = False,
+        risk: TransactionRisk | None = None,
+        known_recipients: list[str] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         """Initialize the ConfirmSendDialog instance."""
@@ -39,9 +43,24 @@ class ConfirmSendDialog(QDialog):
         self.setWindowTitle("Подтверждение отправки")
         self.setModal(True)
         self.setMinimumWidth(500)
-        self._build(address, amount, fee, change, comment, input_count, expert)
-        QShortcut(QKeySequence("Ctrl+Return"), self, activated=self.accept)
-        QShortcut(QKeySequence("Ctrl+Enter"), self, activated=self.accept)
+        self._ack: QCheckBox | None = None
+        self._build(
+            address,
+            amount,
+            fee,
+            change,
+            comment,
+            input_count,
+            expert,
+            risk,
+            known_recipients or [],
+        )
+        QShortcut(
+            QKeySequence("Ctrl+Return"), self, activated=self._accept_if_allowed
+        )
+        QShortcut(
+            QKeySequence("Ctrl+Enter"), self, activated=self._accept_if_allowed
+        )
 
     def _build(
         self,
@@ -52,6 +71,8 @@ class ConfirmSendDialog(QDialog):
         comment: str,
         input_count: int,
         expert: bool,
+        risk: TransactionRisk | None,
+        known_recipients: list[str],
     ) -> None:
         """Create the dialog content."""
         layout = QVBoxLayout(self)
@@ -61,7 +82,7 @@ class ConfirmSendDialog(QDialog):
         heading = QHBoxLayout()
         heading.setSpacing(10)
         badge = QLabel()
-        badge.setPixmap(icon("send", "#FF8A3D", 22).pixmap(22, 22))
+        badge.setPixmap(icon("send", "#E6EAF0", 22).pixmap(22, 22))
         badge.setFixedSize(40, 40)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         badge.setObjectName("IconBadge")
@@ -134,10 +155,43 @@ class ConfirmSendDialog(QDialog):
             note.setWordWrap(True)
             layout.addWidget(note)
 
+        similar = address_similarity(address, known_recipients)
+        needs_ack = bool((risk is not None and risk.requires_ack) or similar)
+        if needs_ack:
+            warning = QWidget()
+            warning.setObjectName("SoftCard")
+            warning_layout = QVBoxLayout(warning)
+            warning_layout.setContentsMargins(14, 12, 14, 12)
+            warning_layout.setSpacing(6)
+            if similar:
+                warning_layout.addWidget(Pill("Похожий адрес", "danger"))
+                similar_label = QLabel(
+                    "Адрес отличается на пару символов от недавнего получателя "
+                    f"{shorten_address(similar, 10, 8)}. Сверьте адрес целиком."
+                )
+                similar_label.setObjectName("HintText")
+                similar_label.setWordWrap(True)
+                warning_layout.addWidget(similar_label)
+            elif risk is not None:
+                warning_layout.addWidget(
+                    Pill(
+                        "Крупная транзакция" if risk.is_large else "Высокая комиссия",
+                        "warning",
+                    )
+                )
+                reasons = QLabel("\n".join(f"• {item}" for item in risk.reasons))
+                reasons.setObjectName("HintText")
+                reasons.setWordWrap(True)
+                warning_layout.addWidget(reasons)
+            self._ack = QCheckBox("Я проверил адрес и сумму, подтверждаю перевод")
+            self._ack.setToolTip("Без этой отметки транзакцию отправить нельзя")
+            self._ack.toggled.connect(self._update_confirm_state)
+            warning_layout.addWidget(self._ack)
+            layout.addWidget(warning)
         fee_pill_row = QHBoxLayout()
         fee_pill_row.addStretch(1)
         fee_ratio = (fee / amount * 100) if amount > 0 else Decimal("0")
-        if fee_ratio >= 5:
+        if fee_ratio >= 5 and risk is None:
             pill = Pill("Высокая комиссия", "warning")
             pill.setToolTip("Комиссия превышает 5 процентов суммы перевода.")
             fee_pill_row.addWidget(pill)
@@ -151,11 +205,24 @@ class ConfirmSendDialog(QDialog):
         cancel.setToolTip("Закрыть без отправки (Esc)")
         cancel.clicked.connect(self.reject)
         confirm = QPushButton("Подписать и отправить")
+        self.confirm_button = confirm
         confirm.setObjectName("AccentButton")
         confirm.setToolTip("Создать, подписать и транслировать транзакцию (Ctrl+Enter)")
-        confirm.clicked.connect(self.accept)
+        confirm.clicked.connect(self._accept_if_allowed)
         buttons.addWidget(cancel)
         buttons.addStretch(1)
         buttons.addWidget(confirm)
         layout.addLayout(buttons)
         confirm.setDefault(True)
+        self._update_confirm_state()
+
+    def _update_confirm_state(self) -> None:
+        """Block the primary button until a required acknowledgement is set."""
+        allowed = self._ack is None or self._ack.isChecked()
+        self.confirm_button.setEnabled(allowed)
+
+    def _accept_if_allowed(self) -> None:
+        """Accept only when the risk acknowledgement (if any) is checked."""
+        if self._ack is not None and not self._ack.isChecked():
+            return
+        self.accept()

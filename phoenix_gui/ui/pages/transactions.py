@@ -263,7 +263,7 @@ class TransactionsPage(BasePage):
 
             kind_color = {
                 "receive": self.tokens.get("positive", "#3DD6A0"),
-                "send": self.tokens.get("accent", "#FF8A3D"),
+                "send": self.tokens.get("accent", "#E6EAF0"),
                 "mine": self.tokens.get("warning", "#F3C969"),
                 "immature": self.tokens.get("warning", "#F3C969"),
             }.get(transaction.kind, self.tokens.get("muted", "#A7B1C2"))
@@ -485,7 +485,7 @@ class TransactionsPage(BasePage):
 
     def apply_theme(self) -> None:
         """Apply theme colors to custom widgets and glyphs."""
-        self.table.set_accent(self.tokens.get("accent", "#FF8A3D"))
+        self.table.set_accent(self.tokens.get("accent", "#E6EAF0"))
         self.refresh_button.set_icon_name("refresh")
         self.load_more_button.setIcon(
             icon("chevron-down", self.tokens.get("muted", "#A7B1C2"), 15)
@@ -501,4 +501,4 @@ class TransactionsPage(BasePage):
         self.export_button.setIcon(
             icon("download", self.tokens.get("muted", "#A7B1C2"), 15)
         )
-        self.table.set_accent(self.tokens.get("accent", "#FF8A3D"))
+        self.table.set_accent(self.tokens.get("accent", "#E6EAF0"))

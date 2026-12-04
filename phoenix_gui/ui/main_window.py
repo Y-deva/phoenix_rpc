@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
-from PyQt6.QtCore import QSize, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QRect, QSize, QTimer, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
@@ -26,7 +27,10 @@ from ..core.config import ProjectConfig
 from ..core.daemon import STATE_RUNNING, DaemonProcess
 from ..core.errors import humanize_error
 from ..core.formatting import format_int, format_percent
+from ..core.history import BalanceHistoryStore
+from ..core.market import MarketClient
 from ..core.media import MediaBackdrop
+from ..core.security import SecretVault, set_capture_exclusion
 from ..core.sounds import SoundPlayer
 from ..core.sync import SyncStatus, build_sync_status, load_parser_progress
 from ..i18n import SOURCE_LANGUAGE, TranslationManager
@@ -48,7 +52,9 @@ from .pages.storage import StoragePage
 from .pages.transactions import TransactionsPage
 from .widgets.card import Pill
 from .widgets.animations import Motion
-from .widgets.icons import app_icon, brand_logo, brand_mark, icon, nav_icon
+from .widgets.ascii_coin import AsciiCoin
+from .widgets.icons import app_icon, brand_mark, icon, nav_icon
+from .widgets.lock_screen import LockOverlay
 from .widgets.progress import Spinner
 from .widgets.theme import ThemeManager
 from .widgets.toast import ToastManager
@@ -101,6 +107,17 @@ class MainWindow(QMainWindow):
         self.demo = demo
         self.translations = TranslationManager(settings, self)
         self.privacy = PrivacyManager(settings, self)
+        profile_dir = settings.path.parent
+        try:
+            self.history = BalanceHistoryStore(profile_dir / "balance_history.db")
+        except Exception:  # corrupted or locked history must not block the wallet
+            self.history = None
+        self.market = MarketClient(profile_dir / "market_cache.json")
+        self.vault = settings.vault or SecretVault(profile_dir / "secrets.vault")
+        if settings.vault is None:
+            settings.attach_vault(self.vault)
+        self._last_activity = time.monotonic()
+        self._capture_protected = False
         self.context = PageContext(
             service=service,
             settings=settings,
@@ -108,6 +125,9 @@ class MainWindow(QMainWindow):
             config=project,
             translations=self.translations,
             privacy=self.privacy,
+            history=self.history,
+            market=self.market,
+            vault=self.vault,
         )
         self._online = False
         self._checking = False
@@ -124,6 +144,7 @@ class MainWindow(QMainWindow):
         self._motion = Motion(settings, self)
         self._build_shell()
         self._build_pages()
+        self._build_lock_overlay()
         self._build_daemon()
         self._bind_shortcuts()
         if self.translations.language != SOURCE_LANGUAGE:
@@ -136,6 +157,10 @@ class MainWindow(QMainWindow):
         self._restore_geometry()
         QTimer.singleShot(250, self._check_connection)
         QTimer.singleShot(400, self._maybe_start_daemon)
+        QTimer.singleShot(0, self._lock_on_start)
+        application = QApplication.instance()
+        if application is not None:
+            application.installEventFilter(self)
 
     # ------------------------------------------------------------------
     # Language
@@ -192,10 +217,35 @@ class MainWindow(QMainWindow):
         )
         self.backdrop.mediaDropped.connect(self._on_media_dropped)
         self.setCentralWidget(self.backdrop)
+        self.ascii_coin = AsciiCoin(
+            self.settings,
+            self.themes.tokens,
+            self.themes.mono_family,
+            self.backdrop,
+        )
+        self.ascii_coin.lower()
         self.toast = ToastManager(
             self.backdrop,
             animations=bool(self.settings.animations),
         )
+
+    def _place_ascii_coin(self) -> None:
+        """Keep the ASCII backdrop in the free area behind the page cards."""
+        if not hasattr(self, "ascii_coin"):
+            return
+        width = self.backdrop.width()
+        height = self.backdrop.height()
+        if width <= 0 or height <= 0:
+            return
+        coin_width = int(width * 0.62)
+        coin_height = int(height * 0.82)
+        self.ascii_coin.setGeometry(
+            max(0, width - coin_width - 8),
+            max(0, height - coin_height - 26),
+            coin_width,
+            coin_height,
+        )
+        self.ascii_coin.lower()
 
     def _build_shell(self) -> None:
         """Create sidebar, header, page stack and footer."""
@@ -390,11 +440,38 @@ class MainWindow(QMainWindow):
         settings_page = self._pages["settings"]
         settings_page.connectionChanged.connect(self._on_connection_settings)
         settings_page.daemonRestartRequested.connect(self._restart_daemon)
+        settings_page.lockRequested.connect(self.lock_wallet)
+        settings_page.vaultChanged.connect(self._on_vault_changed)
         self.navigate(
             self.settings.last_page
             if self.settings.last_page in self._pages
             else "overview"
         )
+
+
+    def _build_lock_overlay(self) -> None:
+        """Create the full-window lock screen above the shell."""
+        self.lock_overlay = LockOverlay(self.themes.tokens, self.backdrop)
+        self.lock_overlay.hide()
+        self.lock_overlay.unlockRequested.connect(self._unlock_wallet)
+        self.lock_overlay.quitRequested.connect(self._quit)
+
+    def _lock_on_start(self) -> None:
+        """Ask for the vault password when a configured vault is still locked."""
+        vault = self.settings.vault
+        if vault is not None and vault.configured and vault.is_locked:
+            self.show_lock_screen()
+
+    def show_lock_screen(self) -> None:
+        """Cover the wallet with the opaque unlock screen."""
+        overlay = getattr(self, "lock_overlay", None)
+        if overlay is None:
+            return
+        self.privacy.set_hidden(True)
+        overlay.setGeometry(self.backdrop.rect())
+        overlay.reset()
+        overlay.show()
+        overlay.raise_()
 
     def _build_daemon(self) -> None:
         """Create the owned daemon process controller."""
@@ -403,7 +480,7 @@ class MainWindow(QMainWindow):
             self.daemon_pill.set_level("accent")
             self._pages["settings"].set_daemon_status(
                 "Демо-режим: novacoind не запускается",
-                self.themes.tokens.get("accent", "#FF8A3D"),
+                self.themes.tokens.get("accent", "#E6EAF0"),
             )
             return
         self._daemon = DaemonProcess(self.settings, self.project, self)
@@ -756,6 +833,7 @@ class MainWindow(QMainWindow):
         self._parser_timer.setInterval(5000)
         self._parser_timer.timeout.connect(self._update_parser_footer)
         self._parser_timer.start()
+        self._setup_auto_lock()
 
     def _apply_refresh_interval(self) -> None:
         """Restart the timer using the configured interval."""
@@ -777,6 +855,13 @@ class MainWindow(QMainWindow):
                 current.refresh()
         elif key == "daemon/autostart" and self.settings.daemon_autostart:
             self._maybe_start_daemon()
+        elif key in (
+            "privacy/auto_hide",
+            "privacy/screenshot_protection",
+        ):
+            self._apply_capture_protection()
+        elif key == "security/auto_lock_minutes":
+            self._last_activity = time.monotonic()
 
     def _periodic_refresh(self) -> None:
         """Refresh the active page and reconnect if needed."""
@@ -816,9 +901,10 @@ class MainWindow(QMainWindow):
     def _on_theme_changed(self, theme: object) -> None:
         """Recolor icons, brand mark and page-specific details."""
         self.setWindowIcon(app_icon(theme))
-        logo = brand_logo(38)
-        self.brand_label.setPixmap(logo if not logo.isNull() else brand_mark(theme, 38))
+        self.brand_label.setPixmap(brand_mark(theme, 38))
         self.backdrop.set_theme(theme)
+        self.ascii_coin.set_tokens(theme.tokens)
+        self.ascii_coin.set_mono_family(self.themes.mono_family)
         muted = theme.color("muted")
         self.refresh_button.setIcon(icon("refresh", muted, 18))
         self.theme_button.setIcon(icon("sun" if theme.dark else "moon", muted, 18))
@@ -845,6 +931,120 @@ class MainWindow(QMainWindow):
                     page_id == current,
                 )
             )
+
+
+    # ------------------------------------------------------------------
+    # Privacy and wallet lock
+    # ------------------------------------------------------------------
+    def eventFilter(self, obj: Any, event: Any) -> bool:  # noqa: N802 - Qt API
+        """Track activity, protect on focus loss and catch PrintScreen."""
+        event_type = event.type()
+        if event_type in (
+            QEvent.Type.MouseButtonPress,
+            QEvent.Type.MouseMove,
+            QEvent.Type.Wheel,
+            QEvent.Type.KeyPress,
+            QEvent.Type.TouchBegin,
+        ):
+            self._last_activity = time.monotonic()
+        if event_type == QEvent.Type.ApplicationDeactivate:
+            if self.settings.privacy_auto_hide:
+                self.privacy.set_hidden(True)
+            self._check_auto_lock()
+        elif (
+            event_type == QEvent.Type.KeyPress
+            and event.key() == Qt.Key.Key_Print
+        ):
+            self._shield_from_screenshot()
+            event.accept()
+            return True
+        return super().eventFilter(obj, event)
+
+    def _shield_from_screenshot(self) -> None:
+        """Hide sensitive labels immediately when a capture key is pressed."""
+        was_hidden = self.privacy.hidden
+        self.privacy.set_hidden(True)
+        if not was_hidden:
+            self._shield_timer.start(1600)
+
+    def _end_screenshot_shield(self) -> None:
+        """Reveal balances again after a screenshot attempt."""
+        self.privacy.set_hidden(False)
+
+    def _setup_auto_lock(self) -> None:
+        """Check idle time periodically while the vault is unlocked."""
+        self._shield_timer = QTimer(self)
+        self._shield_timer.setSingleShot(True)
+        self._shield_timer.timeout.connect(self._end_screenshot_shield)
+        self._auto_lock_timer = QTimer(self)
+        self._auto_lock_timer.setInterval(15000)
+        self._auto_lock_timer.timeout.connect(self._check_auto_lock)
+        self._auto_lock_timer.start()
+
+    def _check_auto_lock(self) -> None:
+        """Lock the wallet when the configured idle interval has passed."""
+        minutes = self.settings.auto_lock_minutes
+        if minutes <= 0 or not self.settings.vault_unlocked:
+            return
+        if self.lock_overlay.isVisible():
+            return
+        if time.monotonic() - self._last_activity >= minutes * 60:
+            self.lock_wallet()
+
+    def lock_wallet(self) -> None:
+        """Wipe the vault key and show the unlock screen."""
+        if not self.settings.vault_configured:
+            self.toast.info(
+                "Сначала задайте пароль хранилища в настройках",
+                title="Блокировка",
+            )
+            self.navigate("settings")
+            return
+        self.settings.lock_vault()
+        self.show_lock_screen()
+        self.toast.info("Кошелёк заблокирован", title="Приватность")
+
+    def _unlock_wallet(self, password: str) -> None:
+        """Validate the vault password and restore the connected session."""
+        if not self.settings.unlock_vault(password):
+            self.lock_overlay.set_error("Неверный пароль. Попробуйте ещё раз.")
+            return
+        self.lock_overlay.hide()
+        self._last_activity = time.monotonic()
+        self._rebuild_service()
+        self._check_connection(manual=True)
+        self.refresh_current()
+        self.toast.success("Хранилище разблокировано", title="Приватность")
+
+    def _on_vault_changed(self) -> None:
+        """Reapply protections and reconnect after the vault changes."""
+        self._apply_capture_protection()
+        if self.settings.vault_unlocked:
+            self._last_activity = time.monotonic()
+
+    def _apply_capture_protection(self) -> None:
+        """Exclude the window from screen capture when Windows supports it."""
+        page = self._pages.get("settings")
+        if not self.settings.screenshot_protection:
+            self._capture_protected = False
+            if page is not None:
+                page.set_capture_status(
+                    "Защита от захвата отключена в настройках", True
+                )
+            return
+        protected = set_capture_exclusion(int(self.winId()))
+        self._capture_protected = protected
+        if page is not None:
+            if protected:
+                page.set_capture_status(
+                    "Окно исключено из захвата экрана (WDA_EXCLUDEFROMCAPTURE)",
+                    True,
+                )
+            else:
+                page.set_capture_status(
+                    "Windows не подтвердил защиту: окно скрывает данные при потере фокуса",
+                    False,
+                )
 
     def _restore_geometry(self) -> None:
         """Restore the previous window size and position."""
@@ -904,10 +1104,22 @@ class MainWindow(QMainWindow):
         self._really_quit = True
         self.close()
 
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        """Reposition the ASCII backdrop after a window resize."""
+        super().resizeEvent(event)
+        self._place_ascii_coin()
+        overlay = getattr(self, "lock_overlay", None)
+        if overlay is not None and overlay.isVisible():
+            overlay.setGeometry(self.backdrop.rect())
+
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt API
         """Save state and stop a daemon owned by this window."""
         self._save_geometry()
         self.closing.emit()
+        for timer_name in ("_shield_timer", "_auto_lock_timer"):
+            timer = getattr(self, timer_name, None)
+            if timer is not None:
+                timer.stop()
         if self._daemon is not None:
             try:
                 self._daemon.stop()
@@ -919,6 +1131,10 @@ class MainWindow(QMainWindow):
             self._motion.shutdown()
         if self.toast is not None:
             self.toast.shutdown()
+        application = QApplication.instance()
+        if application is not None:
+            application.removeEventFilter(self)
+        self.settings.lock_vault()
         event.accept()
         QApplication.instance().quit()
 
@@ -927,6 +1143,7 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         if not hasattr(self, "tray"):
             self._setup_tray()
+        self._apply_capture_protection()
         if not self._intro_played:
             self._intro_played = True
             if self._motion is not None:

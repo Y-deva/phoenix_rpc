@@ -104,7 +104,7 @@ class ReceivePage(ScrollPage):
         self.copy_button = QPushButton("Копировать адрес")
         self.copy_button.setObjectName("AccentButton")
         self.copy_button.setIcon(
-            icon("copy", self.tokens.get("accent_text", "#1B0D04"), 16)
+            icon("copy", self.tokens.get("accent_text", "#0A0C10"), 16)
         )
         self.copy_button.setToolTip("Скопировать адрес в буфер обмена")
         self.copy_button.clicked.connect(self._copy_current)
@@ -454,6 +454,6 @@ class ReceivePage(ScrollPage):
 
     def apply_theme(self) -> None:
         """Repaint table accents and keep the QR scannable on a white field."""
-        self.table.set_accent(self.tokens.get("accent", "#FF8A3D"))
+        self.table.set_accent(self.tokens.get("accent", "#E6EAF0"))
         self.qr.set_colors("#0B111A", "#FFFFFF")
         self._render_table()

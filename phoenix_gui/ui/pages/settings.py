@@ -25,6 +25,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...core.errors import humanize_error
+from ...core.security import MIN_PASSWORD_LENGTH, VaultError
 from ...core.sounds import SoundPlayer
 from ...i18n import TranslationManager
 from ...core.tasks import run_async
@@ -64,6 +65,8 @@ class SettingsPage(ScrollPage):
 
     connectionChanged = pyqtSignal()
     daemonRestartRequested = pyqtSignal()
+    lockRequested = pyqtSignal()
+    vaultChanged = pyqtSignal()
 
     def __init__(self, context: Any, parent: QWidget | None = None) -> None:
         """Initialize the SettingsPage instance."""
@@ -73,6 +76,7 @@ class SettingsPage(ScrollPage):
         self._draft_custom: dict[str, str] = {}
         self._draft_theme_key = self.settings.theme
         self._sound_player: SoundPlayer | None = None
+        self._capture_ok: bool | None = None
         self.translations: TranslationManager | None = getattr(
             context, "translations", None
         )
@@ -84,6 +88,7 @@ class SettingsPage(ScrollPage):
         """Create all preference sections."""
         self._build_appearance()
         self._build_behavior()
+        self._build_security()
         self._build_media()
         self._build_sound()
         self._build_connection()
@@ -673,6 +678,7 @@ class SettingsPage(ScrollPage):
             self.refresh_spin.setValue(self.settings.refresh_seconds)
             self.chart_days_spin.setValue(self.settings.chart_days)
             self.confirm_send_box.setChecked(self.settings.confirm_send)
+            self._sync_security()
 
             self.media_enabled_box.setChecked(self.settings.media_enabled)
             self.media_path.set_path(self.settings.media_path)
@@ -736,6 +742,264 @@ class SettingsPage(ScrollPage):
             self.binary_field.set_path(str(value))
         elif key == "daemon/datadir":
             self.datadir_field.set_path(str(value))
+        elif key in (
+            "privacy/auto_hide",
+            "privacy/screenshot_protection",
+            "appearance/ascii_coin",
+            "security/auto_lock_minutes",
+            "security/vault",
+        ):
+            self._sync_security()
+
+
+    def _build_security(self) -> None:
+        """Privacy switches, screen-capture guard and the local vault."""
+        _card, form = self._section(
+            "Приватность и безопасность",
+            "Скрытие данных, блокировка по простою и шифрование локальных секретов",
+        )
+        self.auto_hide_box = QCheckBox("Скрывать балансы при потере фокуса окна")
+        self.auto_hide_box.setToolTip(
+            "Размывает суммы, адреса и графики, когда приложение теряет фокус"
+        )
+        self.auto_hide_box.toggled.connect(
+            lambda checked: self.settings.set("privacy/auto_hide", bool(checked))
+        )
+        form.addRow(self.auto_hide_box)
+
+        self.screenshot_box = QCheckBox("Запретить захват окна скриншотами (Windows)")
+        self.screenshot_box.setToolTip(
+            "SetWindowDisplayAffinity: окно исключается из захвата экрана и записи"
+        )
+        self.screenshot_box.toggled.connect(
+            lambda checked: self.settings.set(
+                "privacy/screenshot_protection", bool(checked)
+            )
+        )
+        form.addRow(self.screenshot_box)
+
+        self.capture_status = QLabel("Статус защиты проверяется при показе окна")
+        self.capture_status.setObjectName("HintText")
+        self.capture_status.setWordWrap(True)
+        form.addRow("", self.capture_status)
+
+        integrity_row = QHBoxLayout()
+        integrity_row.setSpacing(8)
+        self.integrity_status = QLabel("Проверка еще не выполнялась")
+        self.integrity_status.setObjectName("HintText")
+        self.integrity_status.setWordWrap(True)
+        self.integrity_button = QPushButton("Проверить целостность")
+        self.integrity_button.setObjectName("GhostButton")
+        self.integrity_button.setToolTip(
+            "Проверить контейнер секретов и локальную базу истории"
+        )
+        self.integrity_button.clicked.connect(self._check_integrity)
+        integrity_row.addWidget(self.integrity_status, 1)
+        integrity_row.addWidget(self.integrity_button)
+        form.addRow("Целостность данных", integrity_row)
+
+        self.ascii_box = QCheckBox("Фоновая ASCII-анимация монеты NovaCoin")
+        self.ascii_box.setToolTip("Медленно вращающаяся текстовая монета на фоне")
+        self.ascii_box.toggled.connect(
+            lambda checked: self.settings.set(
+                "appearance/ascii_coin", bool(checked)
+            )
+        )
+        form.addRow(self.ascii_box)
+
+        self.lock_minutes_spin = QSpinBox()
+        self.lock_minutes_spin.setRange(0, 120)
+        self.lock_minutes_spin.setSuffix(" мин")
+        self.lock_minutes_spin.setSpecialValueText("Выключено")
+        self.lock_minutes_spin.setToolTip(
+            "Блокировать кошелёк после указанного времени бездействия"
+        )
+        self.lock_minutes_spin.valueChanged.connect(
+            lambda value: self.settings.set("security/auto_lock_minutes", int(value))
+        )
+        form.addRow("Автоблокировка", self.lock_minutes_spin)
+
+        vault_row = QHBoxLayout()
+        vault_row.setSpacing(8)
+        self.vault_status = QLabel("Хранилище не настроено")
+        self.vault_status.setObjectName("Muted")
+        self.vault_status.setWordWrap(True)
+        vault_row.addWidget(self.vault_status, 1)
+        self.vault_lock_button = QPushButton("Заблокировать")
+        self.vault_lock_button.setObjectName("GhostButton")
+        self.vault_lock_button.setToolTip("Стереть ключ из памяти и закрыть интерфейс")
+        self.vault_lock_button.clicked.connect(self.lockRequested.emit)
+        vault_row.addWidget(self.vault_lock_button)
+        form.addRow("Локальное хранилище", vault_row)
+
+        self.vault_current = PasswordField()
+        self.vault_current.setPlaceholderText("Текущий пароль")
+        self.vault_new = PasswordField()
+        self.vault_new.setPlaceholderText(
+            f"Новый пароль, не короче {MIN_PASSWORD_LENGTH} символов"
+        )
+        self.vault_repeat = PasswordField()
+        self.vault_repeat.setPlaceholderText("Повторите новый пароль")
+        form.addRow("Текущий пароль", self.vault_current)
+        form.addRow("Новый пароль", self.vault_new)
+        form.addRow("Повтор", self.vault_repeat)
+
+        vault_buttons = QHBoxLayout()
+        vault_buttons.setSpacing(8)
+        self.vault_save_button = QPushButton("Задать пароль")
+        self.vault_save_button.setObjectName("GhostButton")
+        self.vault_save_button.setToolTip(
+            "Создать зашифрованное хранилище для пароля прокси и ключей"
+        )
+        self.vault_save_button.clicked.connect(self._save_vault_password)
+        self.vault_forget_button = QPushButton("Удалить хранилище")
+        self.vault_forget_button.setObjectName("GhostButton")
+        self.vault_forget_button.setToolTip(
+            "Безвозвратно удалить зашифрованный файл секретов"
+        )
+        self.vault_forget_button.clicked.connect(self._remove_vault_password)
+        vault_buttons.addWidget(self.vault_save_button)
+        vault_buttons.addWidget(self.vault_forget_button)
+        vault_buttons.addStretch(1)
+        form.addRow("", vault_buttons)
+
+        self.vault_message = QLabel("")
+        self.vault_message.setObjectName("HintText")
+        self.vault_message.setWordWrap(True)
+        form.addRow("", self.vault_message)
+
+        hint = QLabel(
+            "Пароль не сохраняется на диске. Из него выводится ключ XChaCha20-Poly1305 "
+            "(Argon2id), а сам ключ стирается из памяти при блокировке и закрытии."
+        )
+        hint.setObjectName("HintText")
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        self._security_form = form
+
+    def _sync_security(self) -> None:
+        """Show current privacy, animation and vault state."""
+        self.auto_hide_box.setChecked(self.settings.privacy_auto_hide)
+        self.screenshot_box.setChecked(self.settings.screenshot_protection)
+        self.ascii_box.setChecked(self.settings.ascii_coin)
+        self.lock_minutes_spin.setValue(self.settings.auto_lock_minutes)
+        configured = self.settings.vault_configured
+        self.vault_current.setVisible(configured)
+        current_label = self._security_form.labelForField(self.vault_current)
+        if current_label is not None:
+            current_label.setVisible(configured)
+        self.vault_save_button.setText(
+            "Изменить пароль" if configured else "Задать пароль"
+        )
+        self.vault_forget_button.setEnabled(configured)
+        self.vault_lock_button.setEnabled(
+            configured and self.settings.vault_unlocked
+        )
+        if not configured:
+            self.vault_status.setText(
+                "Хранилище не настроено: секреты хранятся в обычном файле настроек"
+            )
+        elif self.settings.vault_unlocked:
+            self.vault_status.setText(
+                "Хранилище разблокировано, секреты доступны приложению"
+            )
+        else:
+            self.vault_status.setText(
+                "Хранилище заблокировано, секреты выгружены из памяти"
+            )
+
+    def _save_vault_password(self) -> None:
+        """Create the vault or change its password with an integrity check."""
+        self.vault_message.setText("")
+        new_password = self.vault_new.text()
+        repeat = self.vault_repeat.text()
+        if len(new_password) < MIN_PASSWORD_LENGTH:
+            self.vault_message.setText(
+                f"Пароль должен быть не короче {MIN_PASSWORD_LENGTH} символов"
+            )
+            return
+        if new_password != repeat:
+            self.vault_message.setText("Пароли не совпадают")
+            return
+        try:
+            if self.settings.vault_configured:
+                if not self.settings.change_vault_password(
+                    self.vault_current.text(), new_password
+                ):
+                    self.vault_message.setText("Текущий пароль неверен")
+                    return
+            else:
+                self.settings.create_vault(new_password)
+                self.settings.unlock_vault(new_password)
+        except VaultError as error:
+            self.vault_message.setText(str(error))
+            return
+        self.vault_current.clear()
+        self.vault_new.clear()
+        self.vault_repeat.clear()
+        self._sync_security()
+        self.vaultChanged.emit()
+        self.statusMessage.emit("Пароль локального хранилища обновлен", 4000)
+
+    def _remove_vault_password(self) -> None:
+        """Delete the encrypted vault after an explicit confirmation."""
+        if not self.settings.vault_configured:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Удалить хранилище?",
+            "Зашифрованный файл секретов будет удален безвозвратно. "
+            "Пароль прокси придется ввести заново.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.settings.remove_vault()
+        self.vault_message.setText("")
+        self._sync_security()
+        self.vaultChanged.emit()
+        self.statusMessage.emit("Хранилище удалено", 4000)
+
+    def set_capture_status(self, text: str, ok: bool) -> None:
+        """Display whether the OS accepted the screen-capture exclusion."""
+        self._capture_ok = ok
+        self.capture_status.setText(text)
+        self._paint_capture_status()
+
+    def _check_integrity(self) -> None:
+        """Verify the vault envelope and the local history database."""
+        parts: list[str] = []
+        healthy = True
+        vault = self.settings.vault
+        if vault is not None and vault.configured:
+            try:
+                vault_ok = vault.verify_integrity()
+            except VaultError:
+                vault_ok = False
+            parts.append("секреты: OK" if vault_ok else "секреты: ошибка")
+            healthy = healthy and vault_ok
+        else:
+            parts.append("секреты: не настроены")
+        history = getattr(self.context, "history", None)
+        if history is not None:
+            history_ok = history.integrity_ok()
+            parts.append("история: OK" if history_ok else "история: ошибка")
+            healthy = healthy and history_ok
+        self.integrity_status.setText(" · ".join(parts))
+        token = "positive" if healthy else "negative"
+        self.integrity_status.setStyleSheet(
+            f"color: {self.tokens.get(token, '#E06C7B')};"
+        )
+
+    def _paint_capture_status(self) -> None:
+        """Recolor the capture status using the active theme."""
+        if self._capture_ok is None:
+            return
+        token = "positive" if self._capture_ok else "warning"
+        self.capture_status.setStyleSheet(
+            f"color: {self.tokens.get(token, '#D6B36A')};"
+        )
 
     def _on_theme_changed(self, index: int) -> None:
         """Stage a base theme choice and reset custom colors to its defaults."""
@@ -1069,4 +1333,6 @@ class SettingsPage(ScrollPage):
         self.restart_daemon_button.setIcon(icon("refresh", muted, 15))
         self.connection_status.setStyleSheet("")
         self.daemon_status.setStyleSheet("")
+        self.vault_save_button.setIcon(icon("lock", muted, 15))
+        self._paint_capture_status()
         self._update_theme_preview()

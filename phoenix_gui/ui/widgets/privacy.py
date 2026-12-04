@@ -45,7 +45,7 @@ class PrivacyManager(QObject):
         """Flip privacy mode."""
         self.set_hidden(not self._hidden)
 
-    def register(self, *widgets: QWidget, radius: float = 9.0) -> None:
+    def register(self, *widgets: QWidget, radius: float = 12.0) -> None:
         """Mark widgets as sensitive and blur them if mode is active."""
         for widget in widgets:
             if widget is None:

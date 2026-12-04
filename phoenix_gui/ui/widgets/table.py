@@ -62,7 +62,7 @@ class SortHeaderView(QHeaderView):
     ) -> None:
         """Initialize the SortHeaderView instance."""
         super().__init__(orientation, parent)
-        self._arrow_color = QColor("#FF8A3D")
+        self._arrow_color = QColor("#E6EAF0")
         self.setSectionsClickable(True)
         self.setHighlightSections(False)
         self.setSortIndicatorShown(True)

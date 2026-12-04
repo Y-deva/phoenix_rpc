@@ -1,4 +1,4 @@
-"""Dashboard page with balances, activity and network state."""
+"""Dashboard page with balances, local history, market data and node state."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from decimal import Decimal
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QProgressBar,
@@ -23,6 +22,7 @@ from ...core.formatting import (
     format_nvc,
     format_percent,
 )
+from ...core.market import MarketSeries
 from ...core.tasks import run_async
 from ...rpc.models import (
     AddressInfo,
@@ -39,13 +39,15 @@ from ..widgets.fields import IconButton
 from ..widgets.rows import TransactionRow
 from .base import ScrollPage
 
+HISTORY_DAYS = 30
+
 
 class OverviewPage(ScrollPage):
-    """Landing page that answers: how much, what happened, is the node healthy."""
+    """Landing page: balances, persisted history, market and node health."""
 
     page_id = "overview"
     page_title = "Обзор"
-    page_subtitle = "Баланс, последние операции и состояние сети"
+    page_subtitle = "Баланс, динамика, курс и состояние сети"
 
     def __init__(self, context, parent: QWidget | None = None) -> None:
         """Initialize the OverviewPage instance."""
@@ -55,21 +57,48 @@ class OverviewPage(ScrollPage):
         self._network: NetworkInfo | None = None
         self._chain: ChainInfo | None = None
         self._refresh_ok = False
+        self._history_points: list[tuple[date, float]] = []
+        self._market_series: MarketSeries | None = None
+        self._market_loading = False
         self._build_ui()
         self.apply_theme()
+        self._show_cached_market()
+        self.settings.changed.connect(self._on_setting_changed)
 
+    # ------------------------------------------------------------------
+    # Layout
+    # ------------------------------------------------------------------
     def _build_ui(self) -> None:
-        """Create the static dashboard layout."""
+        """Create the dense dashboard grid."""
+        self.body.addLayout(self._build_metrics())
+
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(14)
-        top.addWidget(self._build_hero(), 2)
-        top.addLayout(self._build_metrics(), 1)
+        top.addWidget(self._build_hero(), 3)
+        top.addWidget(self._build_network(), 2)
         self.body.addLayout(top)
 
-        middle = QHBoxLayout()
-        middle.setContentsMargins(0, 0, 0, 0)
-        middle.setSpacing(14)
+        charts = QHBoxLayout()
+        charts.setContentsMargins(0, 0, 0, 0)
+        charts.setSpacing(14)
+        self.history_chart = ChartPanel(
+            "Баланс по дням",
+            "Итоговый баланс на конец дня из локальной истории",
+            translations=self.context.translations,
+        )
+        self.market_chart = ChartPanel(
+            "Курс NovaCoin",
+            "Цена и объём, USD · публичный API",
+            translations=self.context.translations,
+        )
+        charts.addWidget(self.history_chart, 3)
+        charts.addWidget(self.market_chart, 2)
+        self.body.addLayout(charts)
+
+        lower = QHBoxLayout()
+        lower.setContentsMargins(0, 0, 0, 0)
+        lower.setSpacing(14)
         self.activity_chart = ChartPanel(
             "Активность",
             "Поступления и отправления за последние 14 дней",
@@ -80,17 +109,12 @@ class OverviewPage(ScrollPage):
             "Доступно, в ожидании и незрелые монеты",
             translations=self.context.translations,
         )
-        middle.addWidget(self.activity_chart, 2)
-        middle.addWidget(self.distribution_chart, 1)
-        self.body.addLayout(middle)
+        lower.addWidget(self.activity_chart, 2)
+        lower.addWidget(self.distribution_chart, 1)
+        self.body.addLayout(lower)
 
-        bottom = QHBoxLayout()
-        bottom.setContentsMargins(0, 0, 0, 0)
-        bottom.setSpacing(14)
         self.recent_card = self._build_recent()
-        bottom.addWidget(self.recent_card, 2)
-        bottom.addWidget(self._build_network(), 1)
-        self.body.addLayout(bottom)
+        self.body.addWidget(self.recent_card)
         self.protect(
             self.balance_label,
             self.hero_caption,
@@ -103,6 +127,8 @@ class OverviewPage(ScrollPage):
             self.addresses_card.caption_label,
             self.utxo_card.value_label,
             self.utxo_card.caption_label,
+            self.history_chart.canvas,
+            self.market_chart.canvas,
             self.activity_chart.canvas,
             self.distribution_chart.canvas,
         )
@@ -112,7 +138,7 @@ class OverviewPage(ScrollPage):
 
     def _build_hero(self) -> Card:
         """Build the primary balance card."""
-        card = Card(object_name="HeroCard", padding=22, spacing=10)
+        card = Card(object_name="HeroCard", padding=20, spacing=8)
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(8)
@@ -145,7 +171,7 @@ class OverviewPage(ScrollPage):
         self.hero_caption.setObjectName("Muted")
         self.hero_caption.setWordWrap(True)
         card.add(self.hero_caption)
-        self.hero_spark = Sparkline(color=self.tokens.get("accent", "#FF8A3D"))
+        self.hero_spark = Sparkline(color=self.tokens.get("accent", "#E6EAF0"))
         self.hero_spark.setToolTip("Динамика общего баланса за последние 14 дней")
         card.add(self.hero_spark)
         buttons = QHBoxLayout()
@@ -155,7 +181,7 @@ class OverviewPage(ScrollPage):
             "Отправить",
             "send",
             "AccentButton",
-            self.tokens.get("accent_text", "#1B0D04"),
+            self.tokens.get("accent_text", "#0A0C10"),
         )
         send_button.setToolTip("Перейти к отправке NVC (Ctrl+2)")
         send_button.clicked.connect(lambda: self.navigateRequested.emit("send"))
@@ -181,11 +207,11 @@ class OverviewPage(ScrollPage):
         card.add_layout(buttons)
         return card
 
-    def _build_metrics(self) -> QGridLayout:
-        """Build four compact metric cards to the right of the hero."""
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(12)
+    def _build_metrics(self) -> QHBoxLayout:
+        """Build four compact metric cards in one dense row."""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(12)
         self.pending_card = StatCard(
             "В ожидании",
             "0.00",
@@ -224,15 +250,18 @@ class OverviewPage(ScrollPage):
             "0",
             "Неизрасходованные выходы",
             "coins",
-            self.tokens.get("accent", "#FF8A3D"),
+            self.tokens.get("accent", "#E6EAF0"),
         )
         self.utxo_card.setToolTip("Количество UTXO, доступных кошельку")
         self.utxo_card.clicked.connect(lambda: self.navigateRequested.emit("coins"))
-        grid.addWidget(self.pending_card, 0, 0)
-        grid.addWidget(self.immature_card, 0, 1)
-        grid.addWidget(self.addresses_card, 1, 0)
-        grid.addWidget(self.utxo_card, 1, 1)
-        return grid
+        for card in (
+            self.pending_card,
+            self.immature_card,
+            self.addresses_card,
+            self.utxo_card,
+        ):
+            row.addWidget(card, 1)
+        return row
 
     def _build_recent(self) -> Card:
         """Build the recent transactions card."""
@@ -263,28 +292,9 @@ class OverviewPage(ScrollPage):
         card.add(self.recent_empty)
         return card
 
-    def _toggle_privacy(self) -> None:
-        """Toggle the global privacy mode from the balance card."""
-        if self.context.privacy is not None:
-            self.context.privacy.toggle()
-
-    def _on_privacy_changed(self, hidden: bool) -> None:
-        """Reflect the global privacy state on the eye button."""
-        self._sync_privacy_button()
-
-    def _sync_privacy_button(self) -> None:
-        """Update the eye icon and tooltip to match the current state."""
-        if not hasattr(self, "privacy_button"):
-            return
-        hidden = bool(self.context.privacy and self.context.privacy.hidden)
-        self.privacy_button.set_icon_name("eye-off" if hidden else "eye")
-        self.privacy_button.setToolTip(
-            self.tr_text("Показать баланс" if hidden else "Скрыть баланс")
-        )
-
     def _build_network(self) -> Card:
         """Build the node and synchronization card."""
-        card = Card(padding=16, spacing=10)
+        card = Card(padding=16, spacing=8)
         header = QHBoxLayout()
         header.setContentsMargins(2, 0, 2, 0)
         header.setSpacing(8)
@@ -325,12 +335,38 @@ class OverviewPage(ScrollPage):
         card.add_stretch(1)
         return card
 
+    # ------------------------------------------------------------------
+    # Privacy
+    # ------------------------------------------------------------------
+    def _toggle_privacy(self) -> None:
+        """Toggle the global privacy mode from the balance card."""
+        if self.context.privacy is not None:
+            self.context.privacy.toggle()
+
+    def _on_privacy_changed(self, hidden: bool) -> None:
+        """Reflect the global privacy state on the eye button."""
+        self._sync_privacy_button()
+
+    def _sync_privacy_button(self) -> None:
+        """Update the eye icon and tooltip to match the current state."""
+        if not hasattr(self, "privacy_button"):
+            return
+        hidden = bool(self.context.privacy and self.context.privacy.hidden)
+        self.privacy_button.set_icon_name("eye-off" if hidden else "eye")
+        self.privacy_button.setToolTip(
+            self.tr_text("Показать баланс" if hidden else "Скрыть баланс")
+        )
+
+    # ------------------------------------------------------------------
+    # Data loading
+    # ------------------------------------------------------------------
     def refresh(self) -> None:
-        """Load balances, history, addresses and node status in one worker."""
+        """Load balances, chain state and the local balance history."""
         if not self.begin_refresh():
             return
         self._refresh_ok = False
         run_async(self._load, self._apply, self._on_error, self._on_done)
+        self._refresh_market()
 
     def _load(self) -> dict:
         """Blocking loader executed in the thread pool."""
@@ -382,11 +418,14 @@ class OverviewPage(ScrollPage):
         self.addresses_card.set_caption("Известные адреса кошелька")
         self.utxo_card.set_value(format_int(self._balance.utxo_count))
         self.utxo_card.set_caption("Неизрасходованные выходы")
+        self._record_history()
+        self._render_history()
         self._render_activity()
         self._render_distribution()
         self._render_recent()
         self._render_network()
         self._render_sparkline()
+        self._render_market()
         self._refresh_ok = True
 
     def _on_error(self, error: BaseException) -> None:
@@ -398,6 +437,142 @@ class OverviewPage(ScrollPage):
         """Release the page refresh guard."""
         self.end_refresh(self._refresh_ok)
 
+    # ------------------------------------------------------------------
+    # Balance history
+    # ------------------------------------------------------------------
+    def _record_history(self) -> None:
+        """Persist one snapshot per local day for the dashboard chart."""
+        history = self.context.history
+        if history is None:
+            return
+        try:
+            history.record(
+                date.today(),
+                self._balance.total,
+                self._balance.available,
+                self._balance.pending,
+                self._balance.immature,
+            )
+        except Exception:  # a broken history file must never hide the wallet
+            pass
+
+    def _render_history(self) -> None:
+        """Plot the locally persisted daily balance series."""
+        history = self.context.history
+        self.history_chart.set_tokens(self.tokens)
+        if history is None:
+            self.history_chart.show_message(
+                self.tr_text("Локальная история недоступна")
+            )
+            return
+        try:
+            series = history.series(max(7, int(self.settings.chart_days)))
+        except Exception:
+            series = []
+        self._history_points = series
+        if len(series) < 2:
+            self.history_chart.show_message(
+                self.tr_text("История начнет накапливаться после первых обновлений")
+            )
+            return
+        self.history_chart.plot_balance_history(
+            [day.strftime("%d.%m") for day, _value in series],
+            [value for _day, value in series],
+            self.tokens.get("accent", "#E6EAF0"),
+        )
+
+    def _history_series(self, days: int) -> list[float]:
+        """Return persisted totals or an in-memory fallback for the sparkline."""
+        history = self.context.history
+        if history is not None:
+            try:
+                series = history.series(days)
+            except Exception:
+                series = []
+            if series:
+                return [value for _day, value in series]
+        return self._balance_series()
+
+    # ------------------------------------------------------------------
+    # Market data
+    # ------------------------------------------------------------------
+    def _show_cached_market(self) -> None:
+        """Show the last cached CoinPaprika snapshot before the network call."""
+        client = self.context.market
+        if client is None:
+            return
+        try:
+            cached = client.load_cached()
+        except Exception:
+            cached = None
+        if cached is not None:
+            self._apply_market(cached)
+
+    def _refresh_market(self) -> None:
+        """Fetch price and volume in the background without blocking balances."""
+        client = self.context.market
+        if client is None or self._market_loading:
+            return
+        self._market_loading = True
+        days = max(7, int(self.settings.chart_days))
+        run_async(
+            lambda: client.refresh(days),
+            self._apply_market,
+            self._on_market_error,
+            self._on_market_done,
+        )
+
+    def _apply_market(self, series: MarketSeries) -> None:
+        """Render a market snapshot and describe its freshness."""
+        if series is None or not series.has_data:
+            return
+        self._market_series = series
+        self.market_chart.set_tokens(self.tokens)
+        self.market_chart.plot_market(
+            series.labels,
+            series.prices,
+            series.volumes,
+            self.tokens.get("accent", "#E6EAF0"),
+        )
+        stamp = series.fetched_at.astimezone().strftime("%d.%m %H:%M")
+        state = "кэш" if series.stale else series.source
+        self.market_chart.set_subtitle(f"Цена и объём, USD · {state} · {stamp}")
+
+    def _on_market_error(self, error: BaseException) -> None:
+        """Fall back to the cached market snapshot on network errors."""
+        if self._market_series is None:
+            self.market_chart.set_tokens(self.tokens)
+            self.market_chart.show_message(
+                self.tr_text("Курс недоступен: нет связи с сервисом котировок")
+            )
+            self.market_chart.set_subtitle("Цена и объём, USD · нет данных")
+
+    def _on_market_done(self) -> None:
+        """Release the market refresh guard."""
+        self._market_loading = False
+
+    def _render_market(self) -> None:
+        """Repaint the market chart with the latest snapshot."""
+        if self._market_series is None:
+            return
+        self.market_chart.set_tokens(self.tokens)
+        series = self._market_series
+        self.market_chart.plot_market(
+            series.labels,
+            series.prices,
+            series.volumes,
+            self.tokens.get("accent", "#E6EAF0"),
+        )
+
+    def _on_setting_changed(self, key: str, value) -> None:
+        """Reload charts when the configured history window changes."""
+        if key == "behavior/chart_days":
+            self._render_history()
+            self._refresh_market()
+
+    # ------------------------------------------------------------------
+    # Rendering
+    # ------------------------------------------------------------------
     def _render_recent(self) -> None:
         """Rebuild the six newest transaction rows."""
         while self.recent_layout.count():
@@ -478,7 +653,7 @@ class OverviewPage(ScrollPage):
     def _render_sparkline(self) -> None:
         """Color the sparkline with the current accent."""
         self.hero_spark.set_values(
-            self._balance_series(), self.tokens.get("accent", "#FF8A3D")
+            self._history_series(14), self.tokens.get("accent", "#E6EAF0")
         )
 
     def _activity_series(self) -> tuple[list[str], list[float], list[float]]:
@@ -529,10 +704,15 @@ class OverviewPage(ScrollPage):
         """Refresh chart colors and icons after a theme change."""
         tokens = self.tokens
         self.hero_spark.set_values(
-            self._balance_series(), tokens.get("accent", "#FF8A3D")
+            self._history_series(14), tokens.get("accent", "#E6EAF0")
         )
-        self.activity_chart.set_tokens(tokens)
-        self.distribution_chart.set_tokens(tokens)
+        for chart in (
+            self.history_chart,
+            self.market_chart,
+            self.activity_chart,
+            self.distribution_chart,
+        ):
+            chart.set_tokens(tokens)
         for card, icon_name, token_name in (
             (self.pending_card, "clock", "warning"),
             (self.immature_card, "lock", "warning"),
@@ -542,6 +722,8 @@ class OverviewPage(ScrollPage):
             card.set_icon(
                 icon_name, tokens.get(token_name, tokens.get("muted", "#A7B1C2"))
             )
+        self._render_history()
+        self._render_market()
         self._render_activity()
         self._render_distribution()
         self._render_recent()

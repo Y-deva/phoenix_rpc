@@ -137,7 +137,7 @@ class ConsolePage(BasePage):
     def _welcome(self) -> None:
         """Print a short welcome block."""
         muted = self.tokens.get("muted", "#A7B1C2")
-        accent = self.tokens.get("accent", "#FF8A3D")
+        accent = self.tokens.get("accent", "#E6EAF0")
         self.output.append_line(self.tr_text("Консоль Novacoin RPC"), accent, bold=True)
         self.output.append_line(
             self.tr_text("Введите help для справки демона или выберите метод справа."),
@@ -180,7 +180,7 @@ class ConsolePage(BasePage):
         self._remember(line)
         self.input.clear()
         self.output.append_line(
-            f"> {command.signature}", self.tokens.get("accent", "#FF8A3D"), bold=True
+            f"> {command.signature}", self.tokens.get("accent", "#E6EAF0"), bold=True
         )
         self._busy = True
         self.busyChanged.emit(True)

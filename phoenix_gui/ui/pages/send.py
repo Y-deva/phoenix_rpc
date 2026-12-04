@@ -25,6 +25,7 @@ from ...core.coinselect import (
     estimate_tx_size,
     plan_send,
 )
+from ...core.security import assess_transaction, normalize_address
 from ...core.formatting import (
     COIN,
     format_int,
@@ -504,7 +505,7 @@ class SendPage(ScrollPage):
         """Validate the form and update the fee preview."""
         if not hasattr(self, "send_button"):
             return
-        address = self.address_input.text().strip()
+        address = normalize_address(self.address_input.text())
         address_check = validate_address(
             address,
             expected_network="testnet" if self.config.testnet else "mainnet",
@@ -636,7 +637,7 @@ class SendPage(ScrollPage):
         """Ask for confirmation, then run the blocking send in a worker."""
         if self._plan is None or self._sending:
             return
-        address = self.address_input.text().strip()
+        address = normalize_address(self.address_input.text())
         address_check = validate_address(
             address,
             expected_network="testnet" if self.config.testnet else "mainnet",
@@ -649,6 +650,11 @@ class SendPage(ScrollPage):
         plan = self._plan
         comment = self.comment_input.text().strip()
         mode = self._mode
+        spendable = sum(
+            (utxo.amount for utxo in self._utxos if utxo.spendable),
+            Decimal("0"),
+        )
+        risk = assess_transaction(plan.amount, plan.fee, spendable)
         if self.settings.confirm_send:
             dialog = ConfirmSendDialog(
                 address=address,
@@ -658,10 +664,13 @@ class SendPage(ScrollPage):
                 comment=comment,
                 input_count=plan.input_count,
                 expert=self._mode == "expert",
+                risk=risk,
+                known_recipients=self.settings.recent_recipients(),
                 parent=self,
             )
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
+        self._last_sent_address = address
         self._set_sending(True)
         run_async(
             lambda: self._send_worker(address, plan, comment, mode),
@@ -695,6 +704,9 @@ class SendPage(ScrollPage):
     def _on_send_success(self, txid: str) -> None:
         """Reset the form and announce the broadcast."""
         self._plan = None
+        recipient = getattr(self, "_last_sent_address", "")
+        if recipient:
+            self.settings.add_recent_recipient(recipient)
         self.amount_input.clear()
         self.comment_input.clear()
         self.address_input.clear()
@@ -720,7 +732,7 @@ class SendPage(ScrollPage):
 
     def apply_theme(self) -> None:
         """Update themed icons and table accents."""
-        self.coin_table.set_accent(self.tokens.get("accent", "#FF8A3D"))
+        self.coin_table.set_accent(self.tokens.get("accent", "#E6EAF0"))
         self.available_pill.set_level(self.available_pill.level)
         self._populate_coins()
         self._recompute()

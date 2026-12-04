@@ -416,7 +416,7 @@ class CoinsPage(BasePage):
 
     def apply_theme(self) -> None:
         """Apply theme colors and redraw the table."""
-        self.table.set_accent(self.tokens.get("accent", "#FF8A3D"))
+        self.table.set_accent(self.tokens.get("accent", "#E6EAF0"))
         self.refresh_button.set_icon_name("refresh")
         muted = self.tokens.get("muted", "#A7B1C2")
         self.select_all_button.setIcon(icon("check", muted, 15))

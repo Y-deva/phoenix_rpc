@@ -46,35 +46,35 @@ PHOENIX = Theme(
     name="Novacoin Dark",
     dark=True,
     tokens={
-        "bg": "#0A0C10",
-        "bg_alt": "#10141B",
-        "sidebar": "#0C0F15",
-        "surface": "#151A23",
-        "surface_alt": "#1B2130",
-        "surface_hover": "#232B3B",
-        "input": "#0F131A",
-        "border": "#262E3C",
-        "border_strong": "#3A4558",
-        "text": "#F3F6FB",
-        "muted": "#A7B1C2",
-        "faint": "#748094",
-        "accent": "#FF8A3D",
-        "accent_hover": "#FFA15F",
-        "accent_pressed": "#E87528",
-        "accent_text": "#1B0D04",
-        "accent_soft": "#FFC59B",
-        "accent_border": "#74462A",
-        "nav_bg": "#2B1C12",
-        "nav_text": "#FFB07A",
-        "positive": "#3DD6A0",
-        "negative": "#FF7070",
-        "warning": "#F2C86B",
-        "info": "#73BEFF",
-        "scroll": "#2C3545",
-        "tooltip": "#1C2330",
-        "chart_grid": "#29313F",
-        "chart_axis": "#7D889A",
-        "shadow": "#05070A",
+        "bg": "#08090B",
+        "bg_alt": "#0C0E11",
+        "sidebar": "#0A0B0D",
+        "surface": "#111317",
+        "surface_alt": "#15181D",
+        "surface_hover": "#1B1F25",
+        "input": "#0C0E11",
+        "border": "#22262D",
+        "border_strong": "#343A44",
+        "text": "#F2F4F7",
+        "muted": "#A2A9B4",
+        "faint": "#6E7683",
+        "accent": "#E6EAF0",
+        "accent_hover": "#F7F9FC",
+        "accent_pressed": "#C9D0DA",
+        "accent_text": "#0A0C10",
+        "accent_soft": "#C3CBD6",
+        "accent_border": "#3A424E",
+        "nav_bg": "#1F242B",
+        "nav_text": "#EDF1F6",
+        "positive": "#58C99A",
+        "negative": "#E06C7B",
+        "warning": "#D6B36A",
+        "info": "#7FA9D8",
+        "scroll": "#2B313A",
+        "tooltip": "#16191E",
+        "chart_grid": "#232830",
+        "chart_axis": "#77808C",
+        "shadow": "#000000",
     },
 )
 
@@ -347,8 +347,9 @@ def _font_sizes(scale: int) -> dict[str, float]:
         "fs_sm": base * 0.92,
         "fs_xs": base * 0.8,
         "fs_lg": base * 1.2,
-        "fs_xl": base * 1.66,
-        "fs_hero": base * 2.45,
+        "fs_xl": base * 1.5,
+        "fs_metric": base * 1.32,
+        "fs_hero": base * 2.1,
         "fs_mono": base * 0.9,
     }
 
@@ -500,7 +501,7 @@ QLabel#CardTitle {
 }
 
 QLabel#MetricValue {
-    font-size: @fs_xl@pt;
+    font-size: @fs_metric@pt;
     font-weight: 700;
     color: @text@;
 }
@@ -560,7 +561,7 @@ QLabel#MonoStrong {
 QLabel#Pill {
     background: @nav_bg@;
     color: @nav_text@;
-    border-radius: 9px;
+    border-radius: 3px;
     padding: 3px 8px;
     font-size: @fs_xs@pt;
     font-weight: 600;
@@ -569,7 +570,7 @@ QLabel#Pill {
 QLabel#PillSuccess {
     background: @positive_soft@;
     color: @positive@;
-    border-radius: 9px;
+    border-radius: 3px;
     padding: 3px 8px;
     font-size: @fs_xs@pt;
     font-weight: 600;
@@ -578,7 +579,7 @@ QLabel#PillSuccess {
 QLabel#PillWarning {
     background: @warning_soft@;
     color: @warning@;
-    border-radius: 9px;
+    border-radius: 3px;
     padding: 3px 8px;
     font-size: @fs_xs@pt;
     font-weight: 600;
@@ -587,7 +588,7 @@ QLabel#PillWarning {
 QLabel#PillDanger {
     background: @negative_soft@;
     color: @negative@;
-    border-radius: 9px;
+    border-radius: 3px;
     padding: 3px 8px;
     font-size: @fs_xs@pt;
     font-weight: 600;
@@ -596,7 +597,7 @@ QLabel#PillDanger {
 QLabel#PillNeutral {
     background: @surface_alt@;
     color: @muted@;
-    border-radius: 9px;
+    border-radius: 3px;
     padding: 3px 8px;
     font-size: @fs_xs@pt;
     font-weight: 600;
@@ -610,13 +611,13 @@ QFrame#Sidebar {
 QFrame#Card {
     background: @surface_a@;
     border: 1px solid @border@;
-    border-radius: 16px;
+    border-radius: 6px;
 }
 
 QFrame#DataRow {
     background: transparent;
     border: none;
-    border-radius: 10px;
+    border-radius: 4px;
 }
 
 QFrame#DataRow:hover {
@@ -645,31 +646,31 @@ QLabel#AmountNeutral {
 QFrame#IconBadge {
     background: @nav_bg@;
     border: none;
-    border-radius: 10px;
+    border-radius: 4px;
 }
 
 QFrame#SoftCard {
     background: @surface_alt@;
     border: 1px solid @border@;
-    border-radius: 14px;
+    border-radius: 5px;
 }
 
 QFrame#HeroCard {
     background: @surface_alt@;
     border: 1px solid @accent_border@;
-    border-radius: 18px;
+    border-radius: 6px;
 }
 
 QFrame#Banner {
     background: @warning_soft@;
     border: 1px solid @warning@;
-    border-radius: 12px;
+    border-radius: 5px;
 }
 
 QFrame#ErrorBanner {
     background: @negative_soft@;
     border: 1px solid @negative@;
-    border-radius: 12px;
+    border-radius: 5px;
 }
 
 QFrame#Divider {
@@ -682,28 +683,28 @@ QFrame#ToastSuccess {
     background: @surface_a@;
     border: 1px solid @border@;
     border-left: 3px solid @positive@;
-    border-radius: 10px;
+    border-radius: 4px;
 }
 
 QFrame#ToastError {
     background: @surface_a@;
     border: 1px solid @border@;
     border-left: 3px solid @negative@;
-    border-radius: 10px;
+    border-radius: 4px;
 }
 
 QFrame#ToastInfo {
     background: @surface_a@;
     border: 1px solid @border@;
     border-left: 3px solid @info@;
-    border-radius: 10px;
+    border-radius: 4px;
 }
 
 QPushButton, QToolButton {
     background: @surface_alt@;
     border: 1px solid @border@;
-    border-radius: 10px;
-    padding: 8px 14px;
+    border-radius: 4px;
+    padding: 7px 12px;
     color: @text@;
     font-weight: 500;
 }
@@ -772,7 +773,7 @@ QPushButton#DangerButton:hover, QToolButton#DangerButton:hover {
 QPushButton#IconButton, QToolButton#IconButton {
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: 3px;
     padding: 6px;
     min-width: 30px;
     min-height: 30px;
@@ -786,7 +787,7 @@ QPushButton#IconButton:hover, QToolButton#IconButton:hover {
 QPushButton#SegmentButton {
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: 3px;
     padding: 6px 11px;
     color: @muted@;
     font-weight: 500;
@@ -807,14 +808,14 @@ QPushButton#SegmentButton:checked {
 QFrame#Segment {
     background: @surface_alt@;
     border: 1px solid @border@;
-    border-radius: 10px;
+    border-radius: 4px;
 }
 
 QPushButton#NavButton {
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 10px;
-    padding: 9px 12px;
+    border-radius: 4px;
+    padding: 8px 10px;
     text-align: left;
     color: @muted@;
     font-weight: 500;
@@ -838,8 +839,8 @@ QPushButton#NavButton:checked:hover {
 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {
     background: @input@;
     border: 1px solid @border@;
-    border-radius: 10px;
-    padding: 8px 10px;
+    border-radius: 4px;
+    padding: 7px 9px;
     color: @text@;
     selection-background-color: @accent@;
     selection-color: @accent_text@;
@@ -868,7 +869,7 @@ QLineEdit[error="true"] {
 QComboBox QAbstractItemView {
     background: @surface@;
     border: 1px solid @border@;
-    border-radius: 8px;
+    border-radius: 3px;
     selection-background-color: @nav_bg@;
     selection-color: @text@;
     padding: 4px;
@@ -925,12 +926,12 @@ QCheckBox::indicator, QRadioButton::indicator {
     width: 16px;
     height: 16px;
     border: 1px solid @border_strong@;
-    border-radius: 5px;
+    border-radius: 2px;
     background: @input@;
 }
 
 QRadioButton::indicator {
-    border-radius: 8px;
+    border-radius: 3px;
 }
 
 QCheckBox::indicator:hover, QRadioButton::indicator:hover {
@@ -952,7 +953,7 @@ QTableView::indicator, QListView::indicator {
     width: 16px;
     height: 16px;
     border: 1px solid @border_strong@;
-    border-radius: 4px;
+    border-radius: 2px;
     background: @input@;
 }
 
@@ -969,12 +970,12 @@ QTableView::indicator:checked, QListView::indicator:checked {
 QSlider::groove:horizontal {
     height: 4px;
     background: @input@;
-    border-radius: 2px;
+    border-radius: 1px;
 }
 
 QSlider::sub-page:horizontal {
     background: @accent@;
-    border-radius: 2px;
+    border-radius: 1px;
 }
 
 QSlider::handle:horizontal {
@@ -983,7 +984,7 @@ QSlider::handle:horizontal {
     width: 14px;
     height: 14px;
     margin: -6px 0;
-    border-radius: 8px;
+    border-radius: 3px;
 }
 
 QTableView#DataTable {
@@ -997,7 +998,7 @@ QTableView#DataTable {
 }
 
 QTableView#DataTable::item {
-    padding: 8px 6px;
+    padding: 7px 5px;
     border-bottom: 1px solid @border@;
 }
 
@@ -1019,7 +1020,7 @@ QHeaderView::section {
     color: @muted@;
     border: none;
     border-bottom: 1px solid @border@;
-    padding: 9px 22px 9px 6px;
+    padding: 8px 20px 8px 8px;
     font-size: @fs_sm@pt;
     font-weight: 600;
 }
@@ -1061,7 +1062,7 @@ QScrollBar:vertical {
 QScrollBar::handle:vertical {
     background: @scroll@;
     min-height: 28px;
-    border-radius: 4px;
+    border-radius: 2px;
 }
 
 QScrollBar::handle:vertical:hover {
@@ -1086,7 +1087,7 @@ QScrollBar:horizontal {
 QScrollBar::handle:horizontal {
     background: @scroll@;
     min-width: 28px;
-    border-radius: 4px;
+    border-radius: 2px;
 }
 
 QScrollBar::handle:horizontal:hover {
@@ -1105,7 +1106,7 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
 QProgressBar {
     background: @input@;
     border: none;
-    border-radius: 4px;
+    border-radius: 2px;
     min-height: 8px;
     max-height: 8px;
     text-align: center;
@@ -1114,19 +1115,19 @@ QProgressBar {
 
 QProgressBar::chunk {
     background: @accent@;
-    border-radius: 4px;
+    border-radius: 2px;
 }
 
 QProgressBar#LargeProgress {
     min-height: 12px;
     max-height: 12px;
-    border-radius: 6px;
+    border-radius: 2px;
     color: @muted@;
     font-size: @fs_xs@pt;
 }
 
 QProgressBar#LargeProgress::chunk {
-    border-radius: 6px;
+    border-radius: 2px;
 }
 
 QSplitter::handle {
@@ -1151,7 +1152,7 @@ QMenuBar {
 QMenuBar::item {
     background: transparent;
     padding: 5px 9px;
-    border-radius: 6px;
+    border-radius: 2px;
 }
 
 QMenuBar::item:selected {
@@ -1162,13 +1163,13 @@ QMenuBar::item:selected {
 QMenu {
     background: @surface@;
     border: 1px solid @border@;
-    border-radius: 10px;
+    border-radius: 4px;
     padding: 6px;
 }
 
 QMenu::item {
     padding: 7px 30px 7px 12px;
-    border-radius: 6px;
+    border-radius: 2px;
     color: @text@;
 }
 
@@ -1212,7 +1213,7 @@ QToolTip {
     background: @tooltip@;
     color: @text@;
     border: 1px solid @border_strong@;
-    border-radius: 6px;
+    border-radius: 2px;
     padding: 6px 8px;
 }
 
@@ -1225,7 +1226,7 @@ QTabBar::tab {
     background: transparent;
     color: @muted@;
     padding: 7px 12px;
-    border-radius: 8px;
+    border-radius: 3px;
     margin-right: 2px;
 }
 
@@ -1243,14 +1244,14 @@ QTabBar::tab:selected {
 QListWidget {
     background: @surface@;
     border: 1px solid @border@;
-    border-radius: 12px;
+    border-radius: 5px;
     padding: 4px;
     outline: none;
 }
 
 QListWidget::item {
     padding: 8px;
-    border-radius: 8px;
+    border-radius: 3px;
 }
 
 QListWidget::item:selected {
@@ -1260,7 +1261,7 @@ QListWidget::item:selected {
 
 QGroupBox {
     border: 1px solid @border@;
-    border-radius: 12px;
+    border-radius: 5px;
     margin-top: 12px;
     padding-top: 10px;
     font-weight: 600;
