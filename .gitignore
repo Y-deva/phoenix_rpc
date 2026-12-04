@@ -7,6 +7,9 @@ wallet.json
 *.p12
 
 wallets.db
+secrets.vault
+balance_history.db
+market_cache.json
 wallets.db-wal
 wallets.db-shm
 *.sqlite
