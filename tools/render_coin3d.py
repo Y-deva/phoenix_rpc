@@ -31,10 +31,10 @@ CAMERA_Z = 3.4
 TAN_HALF = 0.34                # coin fills most of the square canvas
 # Rim / relief heights (world units).  The field is 0, the rim plateau and the
 # N both stand clearly above it so the three levels read as one embossed coin.
-H_RIM = 0.17
-H_N = 0.14
+H_RIM = 0.26
+H_N = 0.22
 RIM_INNER = 0.86
-KEY = np.asarray([0.90, 0.10, 0.40], dtype=float)
+KEY = np.asarray([0.55, 0.62, 0.58], dtype=float)
 KEY /= np.linalg.norm(KEY)
 
 
@@ -108,10 +108,8 @@ def _face_field(mask: np.ndarray, grid: int) -> tuple[np.ndarray, np.ndarray, np
     # N: a hard raised plateau — vertical side walls, no bevel, no dome.
     n_height = H_N * letter
 
-    # Gentle convex dome so a side light carves a terminator: the face is lit
-    # on one side and falls into shadow on the other (~half the coin visible).
-    dome = 0.12 * np.maximum(1.0 - (radius / RADIUS) ** 2, 0.0)
-    height = np.where(radius <= RADIUS, dome + rim + n_height, 0.0)
+    # Flat field: height 0 everywhere except the hard rim and N plateaus.
+    height = np.where(radius <= RADIUS, rim + n_height, 0.0)
 
     gy, gx = np.gradient(height)
     cell = 2.0 * RADIUS / (grid - 1)
@@ -136,8 +134,8 @@ def _render_frame(
     """Ray-trace one coin frame with a fully metallic shader."""
     theta = math.radians(angle_deg)
     # All three axes rotate at the same angular speed (one period per loop).
-    alpha_tilt = -40.0 + 12.0 * math.sin(theta + 1.0)
-    beta_tilt = 10.0 * math.sin(theta + 2.0)
+    alpha_tilt = -40.0 + 24.0 * math.sin(theta + 1.0)
+    beta_tilt = 20.0 * math.sin(theta + 2.4)
     rotation = _rotation(alpha_tilt, beta_tilt, angle_deg)
     height_grid, gx_grid, gy_grid = field
 
@@ -203,11 +201,12 @@ def _render_frame(
 
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-6)
 
-    # The key light lives in the coin's own frame, so the lit half is pinned to
-    # the coin and rotates with it: at most ~60% is ever visible, the rest stays
-    # in shadow, and no light reflects back into the camera.
-    diffuse = np.clip(np.einsum("ij,j->i", normals, KEY), 0.0, 1.0)
-    color = np.clip((diffuse - 0.40) * 3.0, 0.0, 1.0)
+    # The light is fixed in world space (one side, top-right); the coin tumbles
+    # beneath it, so the lit side stays put while the coin rotates.  Diffuse is
+    # clamped N.L with a hard threshold so the shadow side falls to black.
+    world_normals = normals @ rotation.T
+    diffuse = np.clip(np.einsum("ij,j->i", world_normals, KEY), 0.0, 1.0)
+    color = np.clip((diffuse - 0.42) * 2.6, 0.0, 1.0)
 
     out = np.zeros((directions.shape[0], 4), dtype=float)
     out[:, 0] = color
@@ -250,7 +249,7 @@ def _frame_to_chars(
                 chars.append(" ")
                 continue
             value = float(values[row, column])
-            if value <= 0.03:
+            if value <= 0.08:
                 chars.append(" ")
             else:
                 index = int(round(value * (len(ramp) - 1)))
