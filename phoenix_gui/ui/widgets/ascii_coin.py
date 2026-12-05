@@ -45,6 +45,21 @@ class AsciiCoin(QWidget):
         self._mono_family = mono_family
         self._alpha = max(0, min(255, int(alpha)))
         self._frames = load_coin_frames(asset_path) or build_frames()
+        # The asset keeps a square 3D canvas with empty margins; measure the
+        # actual ink box once so the coin can be scaled up to fill the widget.
+        self._content_columns = max(
+            (max((len(line) for line in frame), default=0) for frame in self._frames),
+            default=0,
+        )
+        first_row = len(self._frames[0]) if self._frames else 0
+        last_row = 0
+        for frame in self._frames:
+            for index, line in enumerate(frame):
+                if line.strip():
+                    first_row = min(first_row, index)
+                    last_row = max(last_row, index)
+        self._content_first_row = first_row
+        self._content_last_row = max(first_row, last_row)
         # Half-block assets resolve two vertical samples per character cell and
         # must be drawn with seamless line spacing.
         self._half_blocks = bool(self._frames) and any(
@@ -176,8 +191,8 @@ class AsciiCoin(QWidget):
     def _layout_for(self, width: int, height: int) -> tuple | None:
         """Return cached (font, baseline, line_height, scale, ox, oy, rows)."""
         frame = self._frames[self._index]
-        rows = len(frame)
-        columns = max((len(line) for line in frame), default=0)
+        rows = self._content_last_row - self._content_first_row + 1
+        columns = self._content_columns
         if not rows or not columns:
             return None
         key = (
@@ -192,7 +207,11 @@ class AsciiCoin(QWidget):
         if key == self._layout_key:
             return self._layout
         family = self._mono_family or "Consolas"
-        size = 18
+        # Pick a pixel size that fits the widget at scale ~1 so glyphs stay
+        # crisp instead of being rasterised large and then shrunk.
+        by_width = int(width / max(1, columns * 0.62))
+        by_height = int(height / max(1, rows * 1.18))
+        size = max(MIN_FONT_PX, min(MAX_FONT_PX, by_width, by_height))
         font = QFont(family)
         font.setStyleHint(QFont.StyleHint.Monospace)
         font.setPixelSize(size)
@@ -206,7 +225,7 @@ class AsciiCoin(QWidget):
             line_height = max(size + 1, metrics.height() - 1)
         text_width = advance * columns
         text_height = line_height * rows
-        scale = min(width / text_width, height / text_height) if text_width and text_height else 0.0
+        scale = min(width / text_width, height / text_height, 1.0) if text_width and text_height else 0.0
         if scale <= 0:
             return None
         origin_x = (width - text_width * scale) / 2.0
@@ -237,7 +256,9 @@ class AsciiCoin(QWidget):
         painter.scale(scale, scale)
         painter.setFont(font)
         painter.setPen(color)
-        for row, text in enumerate(frame):
+        for row, text in enumerate(
+            frame[self._content_first_row : self._content_last_row + 1]
+        ):
             if not text.strip():
                 continue
             painter.drawText(

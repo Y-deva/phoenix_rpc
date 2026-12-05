@@ -28,7 +28,7 @@ COIN_RAMP = " .:-=+*#%@"
 RADIUS = 1.0
 HALF_THICKNESS = 0.08          # slightly thicker, so the rim reads as a wall
 CAMERA_Z = 3.4
-TAN_HALF = 0.42                # coin fills most of the square canvas
+TAN_HALF = 0.32                # coin fills most of the square canvas
 # Rim / relief heights (world units).  The field is 0, the rim plateau and the
 # N both stand clearly above it so the three levels read as one embossed coin.
 H_RIM = 1.10
@@ -305,6 +305,13 @@ def _render_frame(
             np.percentile(dome_ndotl[hit], 100.0 - VISIBLE_PERCENT)
         )
     lit = np.clip((dome_ndotl - lit_threshold) / 0.05, 0.0, 1.0)
+    # The camera-facing cap is fully lit so the embossed logotype is always
+    # readable; only the side wall and the rim keep the directional shading.
+    lit[top] = 1.0
+    # Light the camera-facing cap with the smooth dome normal: the relief
+    # gradients alone would tilt the field normals away from the key light and
+    # leave the logotype on a dim plate.
+    ndotl[top] = dome_ndotl[top]
     relief = np.zeros_like(ndotl)
     ink = np.zeros_like(ndotl)
     if np.any(top):
@@ -364,7 +371,7 @@ def _frame_to_halfblocks(
     covered_count = int(covered.sum())
     if covered_count:
         share = float(visible.sum()) / covered_count
-        if share > MAX_VISIBLE_SHARE:
+        if share > 0.97:
             flat = values[covered]
             cut = float(np.quantile(flat, 0.55))
             visible = covered & (values > cut)
@@ -433,15 +440,27 @@ def _frame_to_ascii(
             / 255.0
             >= 0.5
         )
+        # The sampled mask marks the gaps between the raised bars; cutting its
+        # inverse keeps the bars themselves as crisp slots in the lit disc.
+        pass
 
     ramp = COIN_RAMP
     covered = coverage >= 0.5
-    stretched = np.clip((values - 0.10) * 1.55, 0.0, 1.0)
-    visible = covered & (stretched > 0.05)
+    # Autocontrast so the lit face always uses the full ramp: the embossed
+    # logotype then differs from the field by several glyphs, not one.
+    if covered.any():
+        flat = values[covered]
+        lo = float(np.percentile(flat, 3))
+        hi = float(np.percentile(flat, 97))
+        span = max(0.08, hi - lo)
+        stretched = np.clip((values - lo) / span * 1.15 - 0.03, 0.0, 1.0)
+    else:
+        stretched = np.zeros_like(values)
+    visible = covered
     covered_count = int(covered.sum())
     if covered_count:
         share = float(visible.sum()) / covered_count
-        if share > MAX_VISIBLE_SHARE:
+        if share > 0.97:
             flat = values[covered]
             cut = float(np.quantile(flat, 0.55))
             visible = covered & (values > cut)
