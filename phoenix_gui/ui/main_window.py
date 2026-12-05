@@ -29,7 +29,7 @@ from ..core.errors import humanize_error
 from ..core.formatting import format_int, format_percent
 from ..core.history import BalanceHistoryStore
 from ..core.market import MarketClient
-from ..core.security import SecretVault, set_capture_exclusion
+from ..core.security import SecretVault, clear_capture_exclusion, set_capture_exclusion
 from ..core.sounds import SoundPlayer
 from ..core.sync import SyncStatus, build_sync_status, load_parser_progress
 from ..i18n import SOURCE_LANGUAGE, TranslationManager
@@ -961,12 +961,15 @@ class MainWindow(QMainWindow):
 
     def _apply_capture_protection(self) -> None:
         """Enable Electrum-style OS screenshot blackout for this window."""
-        if not self.settings.screenshot_protection:
-            return
         try:
-            set_capture_exclusion(int(self.winId()))
+            handle = int(self.winId())
         except RuntimeError:  # window handle not available yet
             QTimer.singleShot(250, self._apply_capture_protection)
+            return
+        if self.settings.screenshot_protection:
+            set_capture_exclusion(handle)
+        else:
+            clear_capture_exclusion(handle)
 
     def _shield_from_screenshot(self) -> None:
         """Mask sensitive data without hiding or blurring the window."""
