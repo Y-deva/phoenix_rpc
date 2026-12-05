@@ -1,8 +1,9 @@
 """Render the pre-baked 3D NovaCoin coin as character frames.
 
-The renderer is an offline tool: a tiny numpy ray tracer draws a thin
-polished silver cylinder with a convex "N", then quantizes the luminance into
-hard block-character bands without anti-aliasing or smoothing.  The GUI only
+The renderer is an offline tool: a tiny numpy ray tracer draws a silver
+cylinder with a raised rim, a recessed field and a raised convex "N", shades it
+with a fully metallic (environment + Fresnel + specular) model, then quantizes
+the luminance into hard character bands without anti-aliasing.  The GUI only
 loads the generated text asset, so the animation costs almost no CPU.
 
 Usage:
@@ -17,18 +18,24 @@ import math
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ASSET = ROOT / "phoenix_gui" / "assets" / "coin3d.txt"
-RAMP = " .·:-=+*#%@"
-# Ramp tuned for a metallic look: sparse highlights, dense mid-tones.
-COIN_RAMP = " .:-=+*#%@"  # ordinary keyboard characters, darkest to brightest
+# Ordinary keyboard characters, darkest to brightest.  A single silver material
+# is shaded purely by light; the ramp only quantizes luminance.
+COIN_RAMP = " .:-=+*#%@"
 RADIUS = 1.0
-HALF_THICKNESS = 0.0425
-CAMERA_Z = 3.2
-TAN_HALF = 0.34
-KEY = np.asarray([0.55, 0.62, 0.56], dtype=float)
+HALF_THICKNESS = 0.06          # slightly thicker, so the rim reads as a wall
+CAMERA_Z = 3.4
+TAN_HALF = 0.34                # coin fills most of the square canvas
+# Rim / relief heights (world units).  The field is 0, the rim plateau and the
+# N both stand clearly above it so the three levels read as one embossed coin.
+H_RIM = 0.13
+H_N = 0.16
+RIM_INNER = 0.80
+RIM_RAMP = 0.08
+KEY = np.asarray([0.50, 0.72, 0.48], dtype=float)
 KEY /= np.linalg.norm(KEY)
 
 
@@ -65,30 +72,76 @@ def _n_mask(size: int = 640) -> np.ndarray:
     font = None
     for path in candidates:
         if path.exists():
-            font = ImageFont.truetype(str(path), int(size * 0.66))
+            font = ImageFont.truetype(str(path), int(size * 0.64))
             break
     if font is None:
         try:
             import matplotlib
 
             fallback = Path(matplotlib.get_data_path()) / "fonts" / "ttf" / "DejaVuSans-Bold.ttf"
-            font = ImageFont.truetype(str(fallback), int(size * 0.66))
+            font = ImageFont.truetype(str(fallback), int(size * 0.64))
         except Exception:  # pragma: no cover - defensive fallback
             font = ImageFont.load_default()
     draw.text((size / 2, size * 0.52), "N", font=font, fill=255, anchor="mm")
     mask = np.asarray(image, dtype=float) / 255.0
-    # Hard edges: no blur, because the character conversion must stay crisp.
     return (mask >= 0.5).astype(float)
 
 
-def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Ray-trace one coin frame with silver metal, wide rim and convex N."""
+def _face_field(mask: np.ndarray, grid: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Build the coin-face height field and its gradient over [-RADIUS, RADIUS]^2.
+
+    The field is 0; the rim rises to ``H_RIM`` as a flat plateau with a hard
+    inner edge; the N rises to ``H_N`` as a convex plateau (a small blurred
+    core makes its centre bulge).  Returns (height, gx, gy) grids.
+    """
+    ys, xs = np.mgrid[RADIUS : -RADIUS : grid * 1j, -RADIUS : RADIUS : grid * 1j]
+    radius = np.hypot(xs, ys)
+
+    # Rim: a crisp annular plateau, flat on top, hard inner edge.
+    rim = H_RIM * np.clip((radius - RIM_INNER) / RIM_RAMP, 0.0, 1.0)
+
+    # N: resample the hard letter mask onto the disc grid.
+    mh, mw = mask.shape
+    u = np.clip((xs / RADIUS + 1.0) * 0.5 * (mw - 1), 0, mw - 1).astype(int)
+    v = np.clip((1.0 - ys / RADIUS) * 0.5 * (mh - 1), 0, mh - 1).astype(int)
+    letter = mask[v, u]
+
+    # Bevel + convex top.  A small blur gives the sloped edge, a larger one
+    # makes the centre bulge so the plateau is convex, not a flat stamp.
+    letter_img = Image.fromarray((np.clip(letter, 0, 1) * 255).astype(np.uint8), mode="L")
+    bevel = np.asarray(letter_img.filter(ImageFilter.GaussianBlur(2.2)), dtype=float) / 255.0
+    core = np.asarray(letter_img.filter(ImageFilter.GaussianBlur(7.0)), dtype=float) / 255.0
+    n_height = H_N * (0.78 * bevel + 0.22 * core)
+
+    height = np.where(radius <= RADIUS, rim + n_height, 0.0)
+
+    gy, gx = np.gradient(height)
+    cell = 2.0 * RADIUS / (grid - 1)
+    gx /= cell
+    gy /= cell
+    return height, gx, gy
+
+
+def _sample_grid(grid: np.ndarray, px: np.ndarray, py: np.ndarray) -> np.ndarray:
+    """Nearest-neighbour sample of a ``[-RADIUS, RADIUS]`` grid at (px, py)."""
+    fh = grid.shape[0]
+    u = np.clip((px / RADIUS + 1.0) * 0.5 * (fh - 1), 0, fh - 1).astype(int)
+    v = np.clip((1.0 - py / RADIUS) * 0.5 * (fh - 1), 0, fh - 1).astype(int)
+    return grid[v, u]
+
+
+def _render_frame(
+    angle_deg: float,
+    size: int,
+    field: tuple[np.ndarray, np.ndarray, np.ndarray],
+) -> np.ndarray:
+    """Ray-trace one coin frame with a fully metallic shader."""
     phase = math.radians(angle_deg)
-    # Slow tumble around all three axes: yaw is the angle, pitch/roll wobble
-    # with different frequencies so the silhouette keeps changing.
-    alpha_tilt = -52.0 + 20.0 * math.sin(phase * 0.9) + 7.0 * math.sin(phase * 2.3 + 1.1)
-    beta_tilt = 17.0 * math.sin(phase * 0.55 + 0.4) + 8.0 * math.sin(phase * 1.7)
+    alpha_tilt = -52.0 + 18.0 * math.sin(phase * 0.9) + 6.0 * math.sin(phase * 2.3 + 1.1)
+    beta_tilt = 15.0 * math.sin(phase * 0.55 + 0.4) + 7.0 * math.sin(phase * 1.7)
     rotation = _rotation(alpha_tilt, beta_tilt, angle_deg)
+    height_grid, gx_grid, gy_grid = field
+
     ys, xs = np.mgrid[1:-1:complex(size), -1:1:complex(size)]
     directions = np.stack(
         [xs * TAN_HALF, ys * TAN_HALF, -np.ones_like(xs)], axis=-1
@@ -135,101 +188,70 @@ def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> tuple[np.nda
     hit = np.isfinite(t) & (t > 0)
     px = ox + t * dx
     py = oy + t * dy
-    pz = oz + t * dz
 
     normals = np.zeros_like(directions)
-    normals[kind == 1] = np.stack([px, py, np.zeros_like(px)], axis=-1)[kind == 1]
-    normals[kind == 2] = np.asarray([0.0, 0.0, 1.0])
-    normals[kind == 3] = np.asarray([0.0, 0.0, -1.0])
-
-    silver = 0.60
-    albedo = np.full(directions.shape[0], silver)
-    spec_strength = np.full(directions.shape[0], 1.0)
-    face_radius = RADIUS * 0.78
+    side = kind == 1
+    normals[side] = np.stack(
+        [px[side], py[side], np.zeros_like(px[side])], axis=-1
+    ) / RADIUS
     top = kind == 2
     if np.any(top):
-        radius = np.sqrt(px[top] ** 2 + py[top] ** 2)
-        radial = np.stack(
-            [px[top] / np.maximum(radius, 1e-6), py[top] / np.maximum(radius, 1e-6), np.zeros_like(radius)],
-            axis=-1,
-        )
-        # Flat rim: a crisp annular band with a hard inner groove, no rounding.
-        rim = np.clip((radius - (RADIUS - 0.12)) / 0.12, 0.0, 1.0)
-        groove = np.exp(-((radius - face_radius) ** 2) / (2.0 * 0.016 ** 2))
-        albedo[top] = silver * (0.88 + 0.06 * rim) - 0.26 * groove
-        spec_strength[top] = 0.9 + 0.2 * rim
-
-        # Convex N: a smooth dome with polished edges, same silver material.
-        uv = np.stack(
-            [(px[top] / RADIUS + 1.0) * 0.5, (1.0 - py[top] / RADIUS) * 0.5], axis=-1
-        )
-        u_index = np.clip((uv[:, 0] * (mask.shape[1] - 1)).astype(int), 0, mask.shape[1] - 1)
-        v_index = np.clip((uv[:, 1] * (mask.shape[0] - 1)).astype(int), 0, mask.shape[0] - 1)
-        # Height field: steep bevel near the N edge, flat plateau inside.
-        height = np.asarray(
-            Image.fromarray((mask * 255).astype(np.uint8), mode="L").filter(
-                ImageFilter.GaussianBlur(6.0)
-            ),
-            dtype=float,
-        ) / 255.0
-        inside = mask[v_index, u_index] >= 0.5
-        height_values = height[v_index, u_index]
-        gy, gx = np.gradient(height)
-        bevel_x = gx[v_index, u_index]
-        bevel_y = gy[v_index, u_index]
-        normals[top][:, 0] -= np.where(inside, bevel_x * 3.4, 0.0)
-        normals[top][:, 1] -= np.where(inside, bevel_y * 3.4, 0.0)
-        normals[top][:, 2] += np.where(inside, height_values * 0.95, 0.0)
-        albedo[top] += np.where(inside, 0.42 * height_values, 0.0)
-        spec_strength[top] += np.where(inside, 1.20 * height_values, 0.0)
+        gx_s = _sample_grid(gx_grid, px[top], py[top])
+        gy_s = _sample_grid(gy_grid, px[top], py[top])
+        n_top = np.stack([-gx_s, -gy_s, np.ones_like(gx_s)], axis=-1)
+        normals[top] = n_top
+    normals[kind == 3] = np.asarray([0.0, 0.0, -1.0])
 
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-6)
     world_normals = normals @ rotation.T
-    view = -directions
-    diffuse = np.clip(np.einsum("ij,j->i", world_normals, KEY), 0.0, 1.0)
+    view = -directions  # surface -> camera, unit
+
+    ndv = np.clip(np.einsum("ij,ij->i", world_normals, view), 0.0, 1.0)
+    reflect = 2.0 * ndv[:, None] * world_normals - view
+
+    # Environment: a bright "sky" reflected from above, dark below.  Pure metal
+    # has no diffuse term, so this plus Fresnel is what gives the material body.
+    sky = np.clip((reflect[:, 1] + 0.15) / 0.85, 0.0, 1.0)
+    env = 0.04 + 0.96 * sky
+
+    # Tight key specular from the top-right.
     half = KEY[None, :] + view
     half /= np.maximum(np.linalg.norm(half, axis=1, keepdims=True), 1e-6)
-    specular = (
-        np.power(np.clip(np.einsum("ij,ij->i", world_normals, half), 0.0, 1.0), 220.0)
-        * spec_strength
-        * 2.30
-    )
-    fresnel = np.power(1.0 - np.clip(np.einsum("ij,ij->i", world_normals, view), 0.0, 1.0), 3.0)
-    shade = 0.05 + 0.48 * diffuse + 0.12 * np.clip(np.einsum("ij,ij->i", world_normals, view), 0.0, 1.0)
-    color = albedo * shade + specular + fresnel * 0.52
-    color = np.clip(color, 0.0, 1.25)
-    color = np.power(color / 1.25, 0.95) * 1.25
+    ndh = np.clip(np.einsum("ij,ij->i", world_normals, half), 0.0, 1.0)
+    specular = np.power(ndh, 420.0) * 3.4
+
+    # Fresnel: grazing angles blaze, exactly like polished silver.
+    fresnel = 0.06 + 0.94 * np.power(1.0 - ndv, 5.0)
+
+    # Relief: raised rim and N catch the key light and read brighter than the
+    # recessed field, so the three height levels separate clearly.
+    relief = np.zeros(directions.shape[0], dtype=float)
+    if np.any(top):
+        relief[top] = np.clip(_sample_grid(height_grid, px[top], py[top]) / H_N, 0.0, 1.0)
+
+    color = env * (0.55 + 0.45 * fresnel) + specular + 0.38 * relief
+    # High-contrast metal: crush shadows, let highlights clip slightly.
+    color = np.clip((color - 0.18) * 1.8, 0.0, 1.15)
 
     out = np.zeros((directions.shape[0], 4), dtype=float)
     out[:, 0] = color
     out[:, 1] = color
     out[:, 2] = color
     out[:, 3] = hit.astype(float)
-    letter_top = np.zeros(directions.shape[0], dtype=float)
-    if np.any(top):
-        letter_top[top] = mask[v_index, u_index]
-    return out.reshape(size, size, 4), letter_top.reshape(size, size)
-
-
-def _sharpen(image: Image.Image) -> Image.Image:
-    image = Image.fromarray(np.clip(image, 0, 255).astype(np.uint8))
-    image = image.filter(ImageFilter.UnsharpMask(radius=2.0, percent=170, threshold=2))
-    return Image.fromarray(np.clip(np.asarray(image, dtype=float), 0, 255).astype(np.uint8))
+    return out.reshape(size, size, 4)
 
 
 def _frame_to_chars(
     rgba: np.ndarray,
     columns: int,
     rows: int,
-    letter: np.ndarray | None = None,
 ) -> list[str]:
-    """Convert one shaded frame to a hard-contrast block-character grid.
+    """Convert one shaded frame to a hard-contrast character grid.
 
     The full square canvas is used (no bounding-box crop), so a character grid
     with rows = columns / 2 keeps the coin proportions when the monospace font
     is about twice as tall as it is wide.
     """
-    del letter  # the silhouette and the N are shaded by luminance only
     if np.issubdtype(rgba.dtype, np.floating):
         rgba_u8 = np.clip(rgba * 255.0, 0, 255).astype(np.uint8)
     else:
@@ -242,13 +264,10 @@ def _frame_to_chars(
     )
     coverage = np.clip(rgb[:, :, 3], 0.0, 1.0)
 
-    # Deep-metal contrast: normalize against the brightest 3% so every frame
-    # uses the full keyboard ramp, push midtones down, and let the shadow half
-    # fall into the background.
     lit = values[coverage > 0.5]
-    hi = float(np.percentile(lit, 97)) if lit.size else 1.0
-    values = np.clip(values / max(hi, 0.2), 0.0, 1.0) ** 2.0
-    values = np.clip((values - 0.14) * 1.15, 0.0, 1.0)
+    hi = float(np.percentile(lit, 98)) if lit.size else 1.0
+    values = np.clip(values / max(hi, 0.2), 0.0, 1.0) ** 1.2
+    values = np.clip((values - 0.06) * 1.1, 0.0, 1.0)
     ramp = COIN_RAMP
 
     lines: list[str] = []
@@ -271,11 +290,12 @@ def _frame_to_chars(
 def render(columns: int, rows: int, frames: int, render_size: int, output: Path) -> list[list[str]]:
     """Render all frames and write the text asset."""
     mask = _n_mask()
+    field = _face_field(mask, render_size)
     all_frames: list[list[str]] = []
     for index in range(frames):
         angle = 360.0 * index / frames
-        rgba, letter = _render_frame(angle, render_size, mask)
-        all_frames.append(_frame_to_chars(rgba, columns, rows, letter))
+        rgba = _render_frame(angle, render_size, field)
+        all_frames.append(_frame_to_chars(rgba, columns, rows))
         print(f"frame {index + 1}/{frames} ({angle:.1f}°)", flush=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", encoding="utf-8") as handle:
@@ -296,16 +316,17 @@ def save_preview(rgba: np.ndarray, path: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=DEFAULT_ASSET)
-    parser.add_argument("--columns", type=int, default=94)
-    parser.add_argument("--rows", type=int, default=52)
+    parser.add_argument("--columns", type=int, default=120)
+    parser.add_argument("--rows", type=int, default=60)
     parser.add_argument("--frames", type=int, default=48)
-    parser.add_argument("--size", type=int, default=520)
+    parser.add_argument("--size", type=int, default=900)
     parser.add_argument("--preview", type=Path, default=None)
     args = parser.parse_args()
 
     mask = _n_mask()
+    field = _face_field(mask, args.size)
     if args.preview:
-        rgba, _letter = _render_frame(0, args.size, mask)
+        rgba = _render_frame(0, args.size, field)
         save_preview(rgba, args.preview)
         print(f"saved preview {args.preview}")
         return
