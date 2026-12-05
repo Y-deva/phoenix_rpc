@@ -220,71 +220,52 @@ def _sharpen(image: Image.Image) -> Image.Image:
     return Image.fromarray(np.clip(np.asarray(image, dtype=float), 0, 255).astype(np.uint8))
 
 
-def _frame_to_chars(rgba: np.ndarray, columns: int, rows: int, letter: np.ndarray | None = None) -> list[str]:
-    """Convert one shaded frame to a block-character grid."""
-    alpha = rgba[:, :, 3]
-    ys, xs = np.nonzero(alpha > 0.05)
-    if ys.size == 0:
-        return [""] * rows
-    top, bottom = max(0, ys.min() - 2), min(alpha.shape[0], ys.max() + 3)
-    left, right = max(0, xs.min() - 2), min(alpha.shape[1], xs.max() + 3)
-    crop = rgba[top:bottom, left:right]
-    luminance = (
-        crop[:, :, 0] * 0.299 + crop[:, :, 1] * 0.587 + crop[:, :, 2] * 0.114
-    ) * crop[:, :, 3]
-    image = Image.fromarray(np.clip(luminance * 255.0, 0, 255).astype(np.uint8), mode="L")
+def _frame_to_chars(
+    rgba: np.ndarray,
+    columns: int,
+    rows: int,
+    letter: np.ndarray | None = None,
+) -> list[str]:
+    """Convert one shaded frame to a hard-contrast block-character grid.
+
+    The full square canvas is used (no bounding-box crop), so a character grid
+    with rows = columns / 2 keeps the coin proportions when the monospace font
+    is about twice as tall as it is wide.
+    """
+    del letter  # the silhouette and the N are shaded by luminance only
+    if np.issubdtype(rgba.dtype, np.floating):
+        rgba_u8 = np.clip(rgba * 255.0, 0, 255).astype(np.uint8)
+    else:
+        rgba_u8 = rgba.astype(np.uint8)
+    image = Image.fromarray(rgba_u8, mode="RGBA")
     image = image.resize((columns, rows), Image.Resampling.BOX)
-    coverage_image = Image.fromarray((crop[:, :, 3] * 255.0).astype(np.uint8), mode="L").resize(
-        (columns, rows), Image.Resampling.BOX
+    rgb = np.asarray(image, dtype=float) / 255.0
+    values = np.clip(
+        rgb[:, :, 0] * 0.299 + rgb[:, :, 1] * 0.587 + rgb[:, :, 2] * 0.114, 0.0, 1.0
     )
-    values = np.asarray(image, dtype=float) / 255.0
-    coverage = np.asarray(coverage_image, dtype=float) / 255.0
-    letter_values = np.zeros((rows, columns), dtype=float)
-    height_values_cells = np.zeros((rows, columns), dtype=float)
-    if letter is not None:
-        letter_crop = letter[top:bottom, left:right]
-        letter_image = Image.fromarray((letter_crop * 255.0).astype(np.uint8), mode="L").resize(
-            (columns, rows), Image.Resampling.BOX
-        )
-        letter_values = np.asarray(letter_image, dtype=float) / 255.0
-        height_image = Image.fromarray(
-            (np.clip(letter_crop, 0.0, 1.0) * 255.0).astype(np.uint8), mode="L"
-        ).filter(ImageFilter.GaussianBlur(4.0)).resize((columns, rows), Image.Resampling.BOX)
-        height_values_cells = np.asarray(height_image, dtype=float) / 255.0
+    coverage = np.clip(rgb[:, :, 3], 0.0, 1.0)
+
+    # Maximum contrast: everything below the cut-off disappears, so roughly
+    # half of the coin is swallowed by the background while the lit half keeps
+    # a single silver tone.
+    values = np.clip((values - 0.33) * 3.0, 0.0, 1.0)
+
     lines: list[str] = []
     for row in range(rows):
-        chars = []
+        chars: list[str] = []
         for column in range(columns):
             if coverage[row, column] < 0.5:
                 chars.append(" ")
                 continue
-            value = float(np.clip(values[row, column], 0.0, 1.0))
-            letter_cover = float(letter_values[row, column])
-            # The raised N stays readable with crisp bevel shading: the plateau
-            # is bright, the sloped edge falls one or two character levels.
-            if letter_cover > 0.45:
-                height = float(height_values_cells[row, column])
-                if height > 0.62:
-                    chars.append("█")
-                elif height > 0.50:
-                    chars.append("▓")
-                else:
-                    chars.append("▒")
-                continue
-            if letter_cover > 0.18:
-                chars.append("▓")
-                continue
-            # Hard thresholds instead of a smooth ramp: crisp block bands.
-            if value > 0.82:
-                chars.append("█")
-            elif value > 0.60:
-                chars.append("▓")
-            elif value > 0.38:
-                chars.append("▒")
-            elif value > 0.18:
+            value = float(values[row, column])
+            if value <= 0.02:
+                chars.append(" ")
+            elif value < 0.30:
                 chars.append("░")
+            elif value < 0.65:
+                chars.append("▒")
             else:
-                chars.append("·")
+                chars.append("█")
         lines.append("".join(chars).rstrip())
     return lines
 

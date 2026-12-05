@@ -285,7 +285,7 @@ class MainWindow(QMainWindow):
             asset_path=Path(__file__).resolve().parents[1] / "assets" / "coin3d_sidebar.txt",
             parent=sidebar,
         )
-        self.ascii_coin.setFixedSize(212, 200)
+        self.ascii_coin.setFixedSize(216, 210)
         self.ascii_coin.setToolTip("NovaCoin")
         layout.addWidget(self.ascii_coin, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addSpacing(6)

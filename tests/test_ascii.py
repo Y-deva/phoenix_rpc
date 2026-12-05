@@ -56,7 +56,7 @@ def test_n_pattern_shape():
 def test_pre_rendered_coin_asset_loads():
     frames = load_coin_frames()
     assert len(frames) == 48
-    assert len(frames[0]) == 52
+    assert len(frames[0]) == 47
     assert all(len(line) == 94 for line in frames[0])
     joined = "".join(frames[0])
     assert set(joined) <= ASSET_CHARS
