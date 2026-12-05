@@ -31,31 +31,11 @@ CAMERA_Z = 3.4
 TAN_HALF = 0.34                # coin fills most of the square canvas
 # Rim / relief heights (world units).  The field is 0, the rim plateau and the
 # N both stand clearly above it so the three levels read as one embossed coin.
-H_RIM = 0.40
-H_N = 0.34
+H_RIM = 0.70
+H_N = 0.55
 RIM_INNER = 0.86
 KEY = np.asarray([0.60, 0.45, 0.65], dtype=float)
 KEY /= np.linalg.norm(KEY)
-
-
-def _rotation(alpha_deg: float, beta_deg: float, spin_deg: float) -> np.ndarray:
-    """Return the world rotation for a tilted coin spun around its own axis."""
-    a = math.radians(alpha_deg)
-    b = math.radians(beta_deg)
-    s = math.radians(spin_deg)
-    rx = np.asarray(
-        [[1, 0, 0], [0, math.cos(a), -math.sin(a)], [0, math.sin(a), math.cos(a)]],
-        dtype=float,
-    )
-    ry = np.asarray(
-        [[math.cos(b), 0, math.sin(b)], [0, 1, 0], [-math.sin(b), 0, math.cos(b)]],
-        dtype=float,
-    )
-    rz = np.asarray(
-        [[math.cos(s), -math.sin(s), 0], [math.sin(s), math.cos(s), 0], [0, 0, 1]],
-        dtype=float,
-    )
-    return ry @ rx @ rz
 
 
 def _n_mask(size: int = 640) -> np.ndarray:
@@ -99,13 +79,18 @@ def _face_field(mask: np.ndarray, grid: int) -> tuple[np.ndarray, np.ndarray, np
     # Rim: a hard annular plateau — no rounding at the inner or outer edge.
     rim = H_RIM * (radius >= RIM_INNER).astype(float)
 
-    # N: resample the hard letter mask onto the disc grid.
-    mh, mw = mask.shape
+    # N: a convex raised letter.  The hard mask is lightly blurred so each
+    # stroke becomes a domed profile whose normals fan outward; the fixed side
+    # light then carves a bright crescent on the lit edge and a dark one on the
+    # shadow edge — the classic embossed / convex "N".
+    letter_img = Image.fromarray((mask * 255.0).astype(np.uint8), mode="L")
+    letter_soft = np.asarray(
+        letter_img.filter(ImageFilter.GaussianBlur(radius=2.5)), dtype=float
+    ) / 255.0
+    mh, mw = letter_soft.shape
     u = np.clip((xs / RADIUS + 1.0) * 0.5 * (mw - 1), 0, mw - 1).astype(int)
     v = np.clip((1.0 - ys / RADIUS) * 0.5 * (mh - 1), 0, mh - 1).astype(int)
-    letter = mask[v, u]
-
-    # N: a hard raised plateau — vertical side walls, no bevel, no dome.
+    letter = letter_soft[v, u]
     n_height = H_N * letter
 
     # Flat field with a gentle convex dome: the field height stays near 0 while
@@ -136,17 +121,20 @@ def _render_frame(
 ) -> np.ndarray:
     """Ray-trace one coin frame with a fully metallic shader."""
     theta = math.radians(angle_deg)
-    # Donut-style continuous rotation (a1k0n / Denbergvanthijs gist): the
-    # angles accumulate linearly and the loop is seamless every 48 frames.
-    # A fixed tilt keeps the coin face-on while the tilted axis precesses and
-    # the coin spins, so all three axes rotate at the same angular speed
-    # without ever turning edge-on (which would render as a black sliver).
-    tilt = 0.30
+    # Donut-style continuous rotation (a1k0n / Denbergvanthijs gist): angles
+    # accumulate linearly and the 48-frame loop is seamless.  The self-spin and
+    # the precession of the tilt axis run at DIFFERENT angular speeds, so the
+    # fixed world light visibly sweeps across the coin instead of rotating with
+    # it.  The fixed tilt keeps the coin face-on (never an edge-on sliver).
+    tilt = 0.35
     c_t, s_t = math.cos(tilt), math.sin(tilt)
-    c_th, s_th = math.cos(theta), math.sin(theta)
-    rz_prec = np.asarray([[c_th, -s_th, 0.0], [s_th, c_th, 0.0], [0.0, 0.0, 1.0]], dtype=float)
+    spin = theta                 # one full self-rotation per loop
+    prec = 2.0 * theta           # two precession turns per loop -> light is fixed
+    c_p, s_p = math.cos(prec), math.sin(prec)
+    c_s, s_s = math.cos(spin), math.sin(spin)
+    rz_prec = np.asarray([[c_p, -s_p, 0.0], [s_p, c_p, 0.0], [0.0, 0.0, 1.0]], dtype=float)
     rx_tilt = np.asarray([[1.0, 0.0, 0.0], [0.0, c_t, -s_t], [0.0, s_t, c_t]], dtype=float)
-    rz_spin = np.asarray([[c_th, -s_th, 0.0], [s_th, c_th, 0.0], [0.0, 0.0, 1.0]], dtype=float)
+    rz_spin = np.asarray([[c_s, -s_s, 0.0], [s_s, c_s, 0.0], [0.0, 0.0, 1.0]], dtype=float)
     rotation = rz_prec @ rx_tilt @ rz_spin
     height_grid, gx_grid, gy_grid = field
 
@@ -212,12 +200,20 @@ def _render_frame(
 
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-6)
 
-    # The light is fixed in world space (one side, top-right); the coin tumbles
-    # beneath it, so the lit side stays put while the coin rotates.  Diffuse is
-    # clamped N.L with a hard threshold so the shadow side falls to black.
+    # Metallic silver: the fixed world light produces a sharp Blinn-Phong
+    # highlight plus a Fresnel rim, so the specular spot sweeps across the coin
+    # as it spins (the light never rotates with the geometry).  The shadow side
+    # falls to black; the char pass below applies the hard contrast bands.
     world_normals = normals @ rotation.T
-    diffuse = np.clip(np.einsum("ij,j->i", world_normals, KEY), 0.0, 1.0)
-    color = np.clip((diffuse - 0.42) * 3.2, 0.0, 1.0)
+    view = np.asarray([0.0, 0.0, 1.0], dtype=float)          # camera looks along +z
+    half = KEY + view
+    half /= np.linalg.norm(half)
+    ndotl = np.clip(np.einsum("ij,j->i", world_normals, KEY), 0.0, 1.0)
+    ndoth = np.clip(np.einsum("ij,j->i", world_normals, half), 0.0, 1.0)
+    ndotv = np.clip(np.einsum("ij,j->i", world_normals, view), 0.0, 1.0)
+    specular = np.power(ndoth, 60.0) * 1.6
+    fresnel = np.power(1.0 - ndotv, 4.0) * 0.40
+    color = np.clip(ndotl * 0.50 + specular + fresnel, 0.0, 1.0)
 
     out = np.zeros((directions.shape[0], 4), dtype=float)
     out[:, 0] = color
