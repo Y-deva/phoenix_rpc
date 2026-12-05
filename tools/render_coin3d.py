@@ -28,19 +28,19 @@ COIN_RAMP = " .:-=+*#%@"
 RADIUS = 1.0
 HALF_THICKNESS = 0.08          # slightly thicker, so the rim reads as a wall
 CAMERA_Z = 3.4
-TAN_HALF = 0.34                # coin fills most of the square canvas
+TAN_HALF = 0.42                # coin fills most of the square canvas
 # Rim / relief heights (world units).  The field is 0, the rim plateau and the
 # N both stand clearly above it so the three levels read as one embossed coin.
 H_RIM = 1.10
 H_N = 0.70
 H_LOGO = 0.40
-LOGO_SCALE = 0.46
+LOGO_SCALE = 0.55
 LOGO_PATH = Path(__file__).resolve().parents[1] / "nvc_logo.png"
-RIM_INNER = 0.86
+RIM_INNER = 0.88
 # Side light from the upper right, slightly above the coin plane.  A grazing
 # key makes the terminator cross the domed face, so only ~60% of the metal is
 # visible and the rest falls into shadow.
-KEY = np.asarray([0.82, 0.38, 0.34], dtype=float)
+KEY = np.asarray([0.18, 0.14, 0.97], dtype=float)
 KEY /= np.linalg.norm(KEY)
 DOME = 0.28                    # shallow convex face -> readable terminator
 VISIBLE_PERCENT = 60.0
@@ -93,7 +93,7 @@ def _logo_mask(size: int = 1280) -> np.ndarray:
     ys, xs = np.nonzero(bars)
     if len(xs) == 0:
         return _n_mask(size)
-    crop = ~bars[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+    crop = bars[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
     height, width = crop.shape
     side = max(height, width)
     square = np.zeros((side, side), dtype=np.uint8)
@@ -105,7 +105,7 @@ def _logo_mask(size: int = 1280) -> np.ndarray:
     # Widen the gaps between the logotype elements (thin every bar vertically)
     # so the embossed stack stays readable at 64x32 characters.  The step count
     # scales with the mask so a small raster keeps its bars intact.
-    steps = max(1, int(round(10 * size / 1280)))
+    steps = max(1, int(round(9 * size / 1280)))
     for _ in range(steps):
         mask = mask & np.roll(mask, 1, axis=0) & np.roll(mask, -1, axis=0)
     return mask.astype(float)
@@ -125,6 +125,8 @@ def _face_field(
 
     # Rim: a hard annular plateau — no rounding at the inner or outer edge.
     rim = H_RIM * (radius >= RIM_INNER).astype(float)
+    # A raised outer lip gives the edge a clear, bright border line.
+    rim = rim + 0.45 * H_RIM * (radius >= 0.975).astype(float)
 
     # N: a convex raised letter.  The hard mask is lightly blurred so each
     # stroke becomes a domed profile whose normals fan outward; the fixed side
@@ -261,13 +263,18 @@ def _render_frame(
     # falls to black; the char pass below applies the hard contrast bands.
     world_normals = normals @ rotation.T
     view = np.asarray([0.0, 0.0, 1.0], dtype=float)          # camera looks along +z
-    half = KEY + view
-    half /= np.linalg.norm(half)
-    ndotl = np.clip(np.einsum("ij,j->i", world_normals, KEY), 0.0, 1.0)
-    ndoth = np.clip(np.einsum("ij,j->i", world_normals, half), 0.0, 1.0)
+    # The reverse face is lit from the same screen-side direction: mirror the
+    # light's Z for bottom hits so the back logo is not under a back-light.
+    key_back = np.asarray([KEY[0], KEY[1], -KEY[2]], dtype=float)
+    key_back /= np.linalg.norm(key_back)
+    hit_light = np.broadcast_to(KEY[None, :], world_normals.shape)
+    half = hit_light + view
+    half /= np.maximum(np.linalg.norm(half, axis=1, keepdims=True), 1e-6)
+    ndotl = np.clip(np.einsum("ij,ij->i", world_normals, hit_light), 0.0, 1.0)
+    ndoth = np.clip(np.einsum("ij,ij->i", world_normals, half), 0.0, 1.0)
     ndotv = np.clip(np.einsum("ij,j->i", world_normals, view), 0.0, 1.0)
-    specular = np.power(ndoth, 90.0) * 1.9
-    fresnel = np.power(1.0 - ndotv, 4.0) * 0.55
+    specular = np.power(ndoth, 220.0) * 1.2
+    fresnel = np.power(1.0 - ndotv, 4.0) * 0.35
     # Adaptive terminator: pick the iso-luminance contour that leaves exactly
     # VISIBLE_PERCENT of the coin lit, so the metal never reads brighter than
     # the requested share and the rest stays in deep shadow.
@@ -285,7 +292,13 @@ def _render_frame(
         )
         dome_normals = np.nan_to_num(dome_normals, nan=0.0, posinf=0.0, neginf=0.0)
     world_dome = dome_normals @ rotation.T
-    dome_ndotl = np.clip(np.einsum("ij,j->i", world_dome, KEY), 0.0, 1.0)
+    if np.any(bottom):
+        world_dome = np.where(
+            bottom[:, None], -(dome_normals @ rotation.T), world_dome
+        )
+    dome_ndotl = np.clip(
+        np.einsum("ij,ij->i", world_dome, hit_light), 0.0, 1.0
+    )
     lit_threshold = 0.0
     if np.any(hit):
         lit_threshold = float(
@@ -293,12 +306,20 @@ def _render_frame(
         )
     lit = np.clip((dome_ndotl - lit_threshold) / 0.05, 0.0, 1.0)
     relief = np.zeros_like(ndotl)
+    ink = np.zeros_like(ndotl)
     if np.any(top):
         relief[top] = _sample_grid(relief_grid, px[top], py[top])
+        ink[top] = relief[top]
+    if np.any(bottom):
+        ink[bottom] = _sample_grid(relief_grid, -bottom_x[bottom], bottom_y[bottom])
+    radius_px = np.hypot(px, py)
+    rim_glow = 0.45 * (radius_px >= RADIUS * 0.93)
     color = np.clip(
-        ndotl * 0.52 + specular + fresnel + 0.45 * relief, 0.0, 1.0
-    ) * lit
-    # Only the lit part is visible; the shadowed half stays dark.
+        ndotl * 0.45 + specular + fresnel + 0.55 * relief + rim_glow, 0.0, 1.0
+    ) * lit + rim_glow
+    # The bar tops read as darker inked metal, so the logo stays legible on
+    # both faces without relying on fine relief shading.
+    color = color * (1.0 - 0.55 * ink)
     color = np.clip(color, 0.0, 1.0)
 
     out = np.zeros((directions.shape[0], 4), dtype=float)
@@ -306,7 +327,76 @@ def _render_frame(
     out[:, 1] = color
     out[:, 2] = color
     out[:, 3] = hit.astype(float)
-    return out.reshape(size, size, 4)
+    ink_image = np.where(hit, ink, 0.0).reshape(size, size)
+    return out.reshape(size, size, 4), ink_image
+
+
+def _frame_to_halfblocks(
+    rgba: np.ndarray,
+    ink: np.ndarray | None,
+    columns: int,
+    rows: int,
+) -> list[str]:
+    """Convert a frame to two-vertical-pixel half-block characters.
+
+    Every character cell covers two vertical samples, so a 64x32 character grid
+    resolves 64x64 detail: the embossed logo bars and the rim stay readable.
+    """
+    if np.issubdtype(rgba.dtype, np.floating):
+        rgba_u8 = np.clip(rgba * 255.0, 0, 255).astype(np.uint8)
+    else:
+        rgba_u8 = rgba.astype(np.uint8)
+    image = Image.fromarray(rgba_u8, mode="RGBA")
+    image = image.resize((columns, rows * 2), Image.Resampling.BOX)
+    ink_cells = None
+    if ink is not None:
+        ink_image = Image.fromarray(np.clip(ink * 255.0, 0, 255).astype(np.uint8), mode="L")
+        ink_cells = np.asarray(ink_image.resize((columns, rows * 2), Image.Resampling.BOX), dtype=float) / 255.0 >= 0.5
+    rgb = np.asarray(image, dtype=float) / 255.0
+    values = np.clip(
+        rgb[:, :, 0] * 0.299 + rgb[:, :, 1] * 0.587 + rgb[:, :, 2] * 0.114, 0.0, 1.0
+    )
+    coverage = np.clip(rgb[:, :, 3], 0.0, 1.0)
+
+    covered = coverage >= 0.5
+    stretched = np.clip((values - 0.10) * 1.55, 0.0, 1.0)
+    visible = covered & (stretched > 0.05)
+    covered_count = int(covered.sum())
+    if covered_count:
+        share = float(visible.sum()) / covered_count
+        if share > MAX_VISIBLE_SHARE:
+            flat = values[covered]
+            cut = float(np.quantile(flat, 0.55))
+            visible = covered & (values > cut)
+            stretched = np.clip((values - cut) / max(1e-6, 1.0 - cut), 0.0, 1.0)
+
+    def level(index: int, column: int) -> int:
+        if not visible[index, column]:
+            return 0
+        if ink_cells is not None and ink_cells[index, column]:
+            return 0
+        value = float(stretched[index, column])
+        return 1 + min(2, int(value * 2.999))
+
+    lines: list[str] = []
+    for row in range(rows):
+        top = row * 2
+        bottom = top + 1
+        chars: list[str] = []
+        for column in range(columns):
+            a = level(top, column)
+            b = level(bottom, column)
+            if not a and not b:
+                chars.append(" ")
+            elif a and b:
+                peak = max(a, b)
+                chars.append("█" if peak >= 3 else ("▓" if peak == 2 else "▒"))
+            elif a:
+                chars.append("▀")
+            else:
+                chars.append("▄")
+        lines.append("".join(chars).rstrip())
+    return lines
 
 
 def _frame_to_chars(
@@ -379,8 +469,8 @@ def render(columns: int, rows: int, frames: int, render_size: int, output: Path)
     all_frames: list[list[str]] = []
     for index in range(frames):
         angle = 360.0 * index / frames
-        rgba = _render_frame(angle, render_size, field)
-        all_frames.append(_frame_to_chars(rgba, columns, rows))
+        rgba, ink = _render_frame(angle, render_size, field)
+        all_frames.append(_frame_to_halfblocks(rgba, ink, columns, rows))
         print(f"frame {index + 1}/{frames} ({angle:.1f}°)", flush=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", encoding="utf-8") as handle:
@@ -411,7 +501,7 @@ def main() -> None:
     mask = _logo_mask()
     field = _face_field(mask, args.size)
     if args.preview:
-        rgba = _render_frame(0, args.size, field)
+        rgba, _ink = _render_frame(0, args.size, field)
         save_preview(rgba, args.preview)
         print(f"saved preview {args.preview}")
         return

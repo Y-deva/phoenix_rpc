@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import QWidget
 
 from phoenix_gui.core.ascii_art import build_frames, load_coin_frames
 
-LOOP_MS = 14_000          # one full 3-axis revolution, independent of the tick rate
+LOOP_MS = 26_000          # one full 3-axis revolution, independent of the tick rate
 MAX_FPS = 60.0            # never repaint faster than this even on 144 Hz screens
 MIN_FPS = 30.0            # keep motion smooth on 30 Hz panels
 MAX_FONT_PX = 20
@@ -45,6 +45,11 @@ class AsciiCoin(QWidget):
         self._mono_family = mono_family
         self._alpha = max(0, min(255, int(alpha)))
         self._frames = load_coin_frames(asset_path) or build_frames()
+        # Half-block assets resolve two vertical samples per character cell and
+        # must be drawn with seamless line spacing.
+        self._half_blocks = bool(self._frames) and any(
+            ch in "\u2580\u2584\u2588\u2593\u2592\u2591" for ch in "".join(self._frames[0])
+        )
         self._index = 0
         self._layout_key: tuple | None = None
         self._layout: tuple | None = None
@@ -195,7 +200,10 @@ class AsciiCoin(QWidget):
         advance = max(1, metrics.horizontalAdvance("█"))
         # Keep the cell close to the glyph advance ratio so a square 3D
         # render is not stretched into a vertical oval by tall line spacing.
-        line_height = max(size + 1, metrics.height() - 1)
+        if self._half_blocks:
+            line_height = metrics.height()
+        else:
+            line_height = max(size + 1, metrics.height() - 1)
         text_width = advance * columns
         text_height = line_height * rows
         scale = min(width / text_width, height / text_height) if text_width and text_height else 0.0

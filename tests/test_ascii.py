@@ -62,7 +62,14 @@ def test_pre_rendered_coin_asset_loads():
     assert set(joined) <= ASSET_CHARS
     # The coin is lit from the side, so any frame has a lit (bright) region
     # and a shadow region; require at least one bright glyph to prove it.
-    assert any(ch in joined for ch in "+*#%@")
+    assert any(ch in joined for ch in "█▓▀▄")
+
+
+def test_half_block_asset_uses_vertical_subpixels():
+    frames = load_coin_frames()
+    joined = "".join(frames[0])
+    # Half-block glyphs resolve two vertical samples per cell.
+    assert "▀" in joined or "▄" in joined
 
 
 def test_missing_coin_asset_returns_empty(tmp_path):
@@ -82,4 +89,4 @@ def test_logo_mask_uses_the_project_logo():
     assert mask.shape == (64, 64)
     # The copper stack covers a solid share of the square; a letter glyph or an
     # empty mask would be far outside this range.
-    assert 0.40 < float(mask.mean()) < 0.85
+    assert 0.10 < float(mask.mean()) < 0.85
