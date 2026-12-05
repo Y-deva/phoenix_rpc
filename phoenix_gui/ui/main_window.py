@@ -30,7 +30,12 @@ from ..core.errors import humanize_error
 from ..core.formatting import format_int, format_percent
 from ..core.history import BalanceHistoryStore
 from ..core.market import MarketClient
-from ..core.security import SecretVault, clear_capture_exclusion, set_capture_exclusion
+from ..core.security import (
+    SecretVault,
+    clear_capture_exclusion,
+    clear_topmost,
+    set_capture_exclusion,
+)
 from ..core.sounds import SoundPlayer
 from ..core.sync import SyncStatus, build_sync_status, load_parser_progress
 from ..i18n import SOURCE_LANGUAGE, TranslationManager
@@ -547,6 +552,7 @@ class MainWindow(QMainWindow):
             page = self.current_page
             if page is not None:
                 page.activate()
+            self._update_tray_state()
             return
         if self._checking:
             return
@@ -616,6 +622,7 @@ class MainWindow(QMainWindow):
         )
         if manual:
             self.toast.error(message, title="Подключение")
+        self._update_tray_state()
 
     def _on_connection_done(self) -> None:
         """Clear the connection guard."""
@@ -645,6 +652,7 @@ class MainWindow(QMainWindow):
             f"Блок {format_int(status.blocks)} / {format_int(status.headers)}"
         )
         self._update_parser_footer()
+        self._update_tray_state()
 
     def _update_parser_footer(self) -> None:
         """Read local parser height files for the footer."""
@@ -740,6 +748,7 @@ class MainWindow(QMainWindow):
                 if self._daemon and self._daemon.owned
                 else "Подключен внешний демон"
             )
+        self._update_tray_state()
 
     def _on_daemon_ready(self, external: bool) -> None:
         """Refresh connectivity as soon as the daemon answers."""
@@ -1024,6 +1033,7 @@ class MainWindow(QMainWindow):
         self.settings.lock_vault()
         self._clear_sensitive_clipboard()
         self.show_lock_screen()
+        self._update_tray_state()
         self.toast.info("Кошелёк заблокирован", title="Приватность")
 
     def _unlock_wallet(self, password: str) -> None:
@@ -1036,6 +1046,7 @@ class MainWindow(QMainWindow):
         self._rebuild_service()
         self._check_connection(manual=True)
         self.refresh_current()
+        self._update_tray_state()
         self.toast.success("Хранилище разблокировано", title="Приватность")
 
     def _on_vault_changed(self) -> None:
@@ -1059,31 +1070,110 @@ class MainWindow(QMainWindow):
         self.settings.sync()
 
     def _setup_tray(self) -> None:
-        """Create a tray icon when the desktop provides one."""
+        """Create a tray icon with quick actions and a live sync line."""
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray = QSystemTrayIcon(app_icon(self.themes.theme), self)
         self.tray.setToolTip(f"Novacoin - {self._network_caption()}")
         menu = QMenu(self)
-        show_action = QAction("Открыть", self)
-        show_action.triggered.connect(self._raise_window)
+        self._tray_sync_action = QAction("Синхронизация: —", self)
+        self._tray_sync_action.setEnabled(False)
+        self._tray_toggle_action = QAction("Скрыть окно", self)
+        self._tray_toggle_action.triggered.connect(self._toggle_window)
+        send_action = QAction("Отправить", self)
+        send_action.triggered.connect(lambda: self._show_page("send"))
+        receive_action = QAction("Получить", self)
+        receive_action.triggered.connect(lambda: self._show_page("receive"))
+        self._tray_lock_action = QAction("Заблокировать", self)
+        self._tray_lock_action.triggered.connect(self._lock_from_tray)
+        settings_action = QAction("Настройки", self)
+        settings_action.triggered.connect(lambda: self._show_page("settings"))
         refresh_action = QAction("Обновить", self)
         refresh_action.triggered.connect(self.refresh_current)
         quit_action = QAction("Выход", self)
         quit_action.triggered.connect(self._quit)
-        menu.addAction(show_action)
+        menu.addAction(self._tray_sync_action)
+        menu.addSeparator()
+        menu.addAction(self._tray_toggle_action)
+        menu.addAction(send_action)
+        menu.addAction(receive_action)
+        menu.addAction(self._tray_lock_action)
+        menu.addAction(settings_action)
         menu.addAction(refresh_action)
         menu.addSeparator()
         menu.addAction(quit_action)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
+        self._update_tray_state()
+
+    def _update_tray_state(self) -> None:
+        """Mirror sync progress and lock availability in the tray menu."""
+        if not hasattr(self, "tray"):
+            return
+        if self.demo:
+            state = "Демо-данные"
+        elif not self._online:
+            state = "Нет связи"
+        elif self._sync is not None:
+            status = self._sync
+            if status.fully_synced:
+                state = "Синхронизировано"
+            elif not status.daemon_synced:
+                state = f"Блоки {format_percent(float(status.daemon_percent) / 100)}"
+            else:
+                state = f"Парсер {format_percent(float(status.parser.percent) / 100)}"
+        else:
+            state = "Синхронизация"
+        if self._sync is not None:
+            blocks = (
+                f"Блоки {format_int(self._sync.blocks)} / "
+                f"{format_int(self._sync.headers)}"
+            )
+            line = f"{blocks} · {state}"
+        else:
+            line = state
+        if hasattr(self, "_tray_sync_action"):
+            self._tray_sync_action.setText(line)
+        self.tray.setToolTip(f"Novacoin - {self._network_caption()}\n{line}")
+        if hasattr(self, "_tray_lock_action"):
+            self._tray_lock_action.setEnabled(
+                bool(self.settings.vault_configured and self.settings.vault_unlocked)
+            )
+
+    def _toggle_window(self) -> None:
+        """Hide or restore the main window from the tray."""
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+            if hasattr(self, "_tray_toggle_action"):
+                self._tray_toggle_action.setText("Показать окно")
+        else:
+            self._raise_window()
+
+    def _show_page(self, page_id: str) -> None:
+        """Restore the window and open the requested page."""
+        self._raise_window()
+        self.navigate(page_id)
+
+    def _lock_from_tray(self) -> None:
+        """Lock the wallet from the tray menu."""
+        if not self.settings.vault_configured:
+            self.toast.info("Сначала задайте пароль хранилища в настройках")
+            return
+        self.lock_wallet()
+
+    def _clear_topmost_later(self) -> None:
+        """Drop a stale WS_EX_TOPMOST flag after the native window exists."""
+        QTimer.singleShot(0, lambda: clear_topmost(int(self.winId())))
 
     def _raise_window(self) -> None:
-        """Bring the window to the foreground."""
+        """Bring the window to the foreground without pinning it on top."""
         self.showNormal()
+        clear_topmost(int(self.winId()))
         self.raise_()
         self.activateWindow()
+        if hasattr(self, "_tray_toggle_action"):
+            self._tray_toggle_action.setText("Скрыть окно")
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         """Restore the window on a double click."""
@@ -1134,6 +1224,7 @@ class MainWindow(QMainWindow):
         """Create the tray icon after the window is ready."""
         super().showEvent(event)
         self._apply_capture_protection()
+        self._clear_topmost_later()
         if not hasattr(self, "tray"):
             self._setup_tray()
         if not self._intro_played:

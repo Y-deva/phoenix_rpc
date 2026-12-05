@@ -145,3 +145,8 @@ def test_assess_transaction_thresholds():
 def test_capture_exclusion_returns_bool_on_this_platform():
     assert isinstance(set_capture_exclusion(0), bool)
     assert MIN_PASSWORD_LENGTH >= 8
+
+def test_clear_topmost_is_safe_without_a_window():
+    from phoenix_gui.core.security import clear_topmost
+
+    assert clear_topmost(0) is False

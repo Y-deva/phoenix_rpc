@@ -563,3 +563,47 @@ def set_capture_affinity(handle: int, mode: int) -> bool:
     """Set a caller-chosen display affinity (``WDA_*`` constant)."""
     return _set_display_affinity(handle, mode)
 
+
+HWND_NOTOPMOST = -2
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
+
+
+def clear_topmost(handle: int) -> bool:
+    """Remove the ``WS_EX_TOPMOST`` flag so the window behaves like a normal app.
+
+    Some window managers (and a few tray "bring to front" helpers) pin a window
+    on top; the wallet must not outrank other windows while inactive, so this is
+    called before every explicit activation.
+    """
+    if os.name != "nt" or not handle:
+        return False
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        user32.SetWindowPos.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        user32.SetWindowPos.restype = ctypes.c_bool
+        return bool(
+            user32.SetWindowPos(
+                ctypes.c_void_p(int(handle)),
+                ctypes.c_void_p(HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        )
+    except Exception:  # pragma: no cover - depends on the Windows build
+        return False
+

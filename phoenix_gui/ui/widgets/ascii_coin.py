@@ -9,13 +9,15 @@ or when the coin is switched off in Settings.
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QRectF, Qt, QTimer
+from PyQt6.QtCore import QElapsedTimer, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PyQt6.QtWidgets import QWidget
 
 from phoenix_gui.core.ascii_art import build_frames, load_coin_frames
 
-FRAME_INTERVAL_MS = 90
+LOOP_MS = 14_000          # one full 3-axis revolution, independent of the tick rate
+MAX_FPS = 60.0            # never repaint faster than this even on 144 Hz screens
+MIN_FPS = 30.0            # keep motion smooth on 30 Hz panels
 MAX_FONT_PX = 20
 MIN_FONT_PX = 5
 
@@ -46,11 +48,31 @@ class AsciiCoin(QWidget):
         self._index = 0
         self._layout_key: tuple | None = None
         self._layout: tuple | None = None
+        self._clock = QElapsedTimer()
+        self._clock.start()
+        self._screen_signal_connected = False
         self._timer = QTimer(self)
-        self._timer.setInterval(FRAME_INTERVAL_MS)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._advance)
+        self._apply_screen_rate(force=True)
         settings.changed.connect(self._on_setting_changed)
         self._apply_state()
+
+    def _apply_screen_rate(self, force: bool = False) -> None:
+        """Match the tick rate to the current monitor's refresh rate."""
+        hz = 60.0
+        screen = self.screen()
+        if screen is not None:
+            try:
+                hz = float(screen.refreshRate())
+            except (AttributeError, TypeError, ValueError):
+                hz = 60.0
+        if hz <= 0:
+            hz = 60.0
+        fps = max(MIN_FPS, min(MAX_FPS, hz))
+        interval = max(8, int(round(1000.0 / fps)))
+        if force or interval != self._timer.interval():
+            self._timer.setInterval(interval)
 
     # -- public API -----------------------------------------------------
     def set_tokens(self, tokens: dict[str, str]) -> None:
@@ -98,9 +120,25 @@ class AsciiCoin(QWidget):
         self.update()
 
     # -- painting -------------------------------------------------------
+    @staticmethod
+    def _index_for_elapsed(elapsed_ms: int, frames: int) -> int:
+        """Map wall-clock time to a frame (rotation speed independent of FPS)."""
+        if frames <= 0:
+            return 0
+        position = (elapsed_ms % LOOP_MS) / LOOP_MS
+        return int(position * frames) % frames
+
     def _advance(self) -> None:
-        self._index = (self._index + 1) % len(self._frames)
-        self.update()
+        if not self._frames:
+            return
+        index = self._index_for_elapsed(self._clock.elapsed(), len(self._frames))
+        if index != self._index:
+            self._index = index
+            self.update()
+
+    def _on_screen_changed(self, _screen) -> None:
+        """Re-tune the tick rate after the window moved to another monitor."""
+        self._apply_screen_rate()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
         self._layout_key = None
@@ -108,6 +146,14 @@ class AsciiCoin(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
+        self._apply_screen_rate()
+        handle = self.window().windowHandle()
+        if handle is not None and not self._screen_signal_connected:
+            try:
+                handle.screenChanged.connect(self._on_screen_changed)
+                self._screen_signal_connected = True
+            except (AttributeError, TypeError, RuntimeError):
+                pass
         if self._enabled() and bool(self._settings.get("appearance/animations", True)):
             self._timer.start()
 
