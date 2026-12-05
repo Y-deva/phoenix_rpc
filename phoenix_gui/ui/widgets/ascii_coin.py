@@ -222,7 +222,7 @@ class AsciiCoin(QWidget):
         if self._half_blocks:
             line_height = metrics.height()
         else:
-            line_height = max(size + 1, metrics.height() - 1)
+            line_height = max(size + 1, int(round(advance * 2)))
         text_width = advance * columns
         text_height = line_height * rows
         scale = min(width / text_width, height / text_height, 1.0) if text_width and text_height else 0.0
