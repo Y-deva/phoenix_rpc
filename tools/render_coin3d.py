@@ -31,12 +31,12 @@ CAMERA_Z = 3.4
 TAN_HALF = 0.34                # coin fills most of the square canvas
 # Rim / relief heights (world units).  The field is 0, the rim plateau and the
 # N both stand clearly above it so the three levels read as one embossed coin.
-H_RIM = 0.90
+H_RIM = 0.55
 H_N = 0.70
-H_LOGO = 0.20
-LOGO_SCALE = 0.52
+H_LOGO = 0.30
+LOGO_SCALE = 0.42
 LOGO_PATH = Path(__file__).resolve().parents[1] / "nvc_logo.png"
-RIM_INNER = 0.86
+RIM_INNER = 0.92
 # Side light from the upper right, slightly above the coin plane.  A grazing
 # key makes the terminator cross the domed face, so only ~60% of the metal is
 # visible and the rest falls into shadow.
@@ -121,7 +121,7 @@ def _face_field(
     # shadow edge — the classic embossed / convex "N".
     letter_img = Image.fromarray((mask * 255.0).astype(np.uint8), mode="L")
     letter_soft = np.asarray(
-        letter_img.filter(ImageFilter.GaussianBlur(radius=3.5)), dtype=float
+        letter_img.filter(ImageFilter.GaussianBlur(radius=4.5)), dtype=float
     ) / 255.0
     mh, mw = letter_soft.shape
     logo_r = RADIUS * LOGO_SCALE
