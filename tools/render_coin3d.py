@@ -79,36 +79,32 @@ def _n_mask(size: int = 640) -> np.ndarray:
     return (mask >= 0.5).astype(float)
 
 
-def _logo_mask(size: int = 1280) -> np.ndarray:
-    """Rasterise the Phoenix coin-stack logo as the raised coin-face relief."""
+def _logo_mask(size: int = 640) -> np.ndarray:
+    """Load the Phoenix coin-stack logo and return a square boolean mask.
+
+    `nvc_logo.png` stores the shape in the alpha channel: RGB is always the
+    copper colour and alpha is 255 inside the bars, 0 outside.
+    """
     try:
-        with Image.open(LOGO_PATH) as image:
-            data = np.asarray(image.convert("RGBA")).astype(int)
-    except (OSError, ValueError):
+        image = Image.open(LOGO_PATH).convert("RGBA")
+    except OSError:
         return _n_mask(size)
-    red, green, blue, alpha = data[..., 0], data[..., 1], data[..., 2], data[..., 3]
-    # The supplied PNG stores the copper bars as orange RGB with a transparent
-    # alpha and the gaps as opaque white; isolate the copper either way.
-    bars = (alpha < 128) & ((red - blue) > 60)
-    ys, xs = np.nonzero(bars)
-    if len(xs) == 0:
+    alpha = np.asarray(image)[:, :, 3] > 127
+    if not alpha.any():
         return _n_mask(size)
-    crop = bars[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
-    height, width = crop.shape
+    rows = np.where(alpha.any(axis=1))[0]
+    columns = np.where(alpha.any(axis=0))[0]
+    cropped = alpha[rows[0] : rows[-1] + 1, columns[0] : columns[-1] + 1]
+    height, width = cropped.shape
     side = max(height, width)
-    square = np.zeros((side, side), dtype=np.uint8)
+    canvas = np.zeros((side, side), dtype=bool)
     top = (side - height) // 2
     left = (side - width) // 2
-    square[top : top + height, left : left + width] = (crop * 255).astype(np.uint8)
-    scaled = Image.fromarray(square, mode="L").resize((size, size), Image.LANCZOS)
-    mask = (np.asarray(scaled, dtype=float) / 255.0) >= 0.5
-    # Widen the gaps between the logotype elements (thin every bar vertically)
-    # so the embossed stack stays readable at 64x32 characters.  The step count
-    # scales with the mask so a small raster keeps its bars intact.
-    steps = max(1, int(round(9 * size / 1280)))
-    for _ in range(steps):
-        mask = mask & np.roll(mask, 1, axis=0) & np.roll(mask, -1, axis=0)
-    return mask.astype(float)
+    canvas[top : top + height, left : left + width] = cropped
+    resized = Image.fromarray((canvas * 255).astype(np.uint8), mode="L").resize(
+        (size, size), Image.Resampling.LANCZOS
+    )
+    return np.asarray(resized, dtype=float) / 255.0 >= 0.5
 
 
 def _face_field(
@@ -484,6 +480,77 @@ def _frame_to_ascii(
     return lines
 
 
+def _frame_to_logo_projected(
+    mask: np.ndarray,
+    angle: float,
+    columns: int,
+    rows: int,
+) -> list[str]:
+    """Project the flat logo and the rim analytically onto a character grid.
+
+    Rendering the logo through the ray tracer at 72x36 samples it with too few
+    rays and loses the bar notches.  This routine intersects every character
+    cell with the coin plane and samples the mask bilinearly, so the stack is
+    printed exactly as in ``nvc_logo.png``.
+    """
+    theta = np.radians(angle)
+    rz2 = np.array(
+        [
+            [np.cos(2 * theta), -np.sin(2 * theta), 0.0],
+            [np.sin(2 * theta), np.cos(2 * theta), 0.0],
+            [0.0, 0.0, 1.0],
+        ]
+    )
+    rx = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [0.0, np.cos(theta), -np.sin(theta)],
+            [0.0, np.sin(theta), np.cos(theta)],
+        ]
+    )
+    rotation = rz2 @ rx
+    normal = rotation[:, 2]
+    camera = np.array([0.0, 0.0, CAMERA_Z])
+    xs = (np.arange(columns) + 0.5) / columns * 2.0 - 1.0
+    ys = 1.0 - (np.arange(rows) + 0.5) / rows * 2.0
+    grid_x, grid_y = np.meshgrid(xs, ys)
+    directions = np.stack(
+        [grid_x * TAN_HALF, grid_y * TAN_HALF, np.full_like(grid_x, 1.0)], axis=-1
+    )
+    denominator = directions @ normal
+    front = normal[2] >= 0.0
+    sign = 1.0 if front else -1.0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t_hit = (camera @ normal) / denominator
+    hit = (t_hit > 0.0) & np.isfinite(t_hit)
+    points = camera + t_hit[..., None] * directions
+    local = points @ rotation  # rotation.T @ p for each hit
+    lx = local[..., 0] * sign
+    ly = local[..., 1]
+    radius2 = lx * lx + ly * ly
+    inside = hit & (radius2 <= 1.0)
+    rim = inside & (radius2 >= 0.80 * 0.80)
+    logo_u = lx / (LOGO_SCALE * RADIUS)
+    logo_v = ly / (LOGO_SCALE * RADIUS)
+    inside_logo = (np.abs(logo_u) <= 1.0) & (np.abs(logo_v) <= 1.0)
+    mx = np.clip(((logo_u + 1.0) * 0.5 * (mask.shape[1] - 1)).astype(int), 0, mask.shape[1] - 1)
+    my = np.clip(((1.0 - logo_v) * 0.5 * (mask.shape[0] - 1)).astype(int), 0, mask.shape[0] - 1)
+    logo = inside & inside_logo & mask[my, mx]
+    ramp = COIN_RAMP
+    lines: list[str] = []
+    for row in range(rows):
+        chars: list[str] = []
+        for column in range(columns):
+            if logo[row, column]:
+                chars.append(ramp[8])
+            elif rim[row, column]:
+                chars.append(ramp[6])
+            else:
+                chars.append(" ")
+        lines.append("".join(chars).rstrip())
+    return lines
+
+
 def _erode(mask: np.ndarray, iterations: int) -> np.ndarray:
     """Binary erosion with a 4-neighbour kernel (no SciPy dependency)."""
     core = mask.copy()
@@ -627,8 +694,7 @@ def render(columns: int, rows: int, frames: int, render_size: int, output: Path)
     all_frames: list[list[str]] = []
     for index in range(frames):
         angle = 360.0 * index / frames
-        rgba, ink = _render_frame(angle, render_size, field)
-        all_frames.append(_frame_to_logo_ascii(rgba, ink, columns, rows))
+        all_frames.append(_frame_to_logo_projected(mask, angle, columns, rows))
         print(f"frame {index + 1}/{frames} ({angle:.1f}°)", flush=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", encoding="utf-8") as handle:
