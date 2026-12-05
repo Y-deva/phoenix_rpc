@@ -13,8 +13,12 @@ from __future__ import annotations
 
 import math
 from functools import lru_cache
+from pathlib import Path
 
 ALLOWED_CHARS = frozenset(" ░▒▓█▀▄▐▌N")
+ASSET_CHARS = frozenset(" .·░▒▓█")
+ASSET_PATH = Path(__file__).resolve().parents[1] / "assets" / "coin3d.txt"
+ASSET_MAGIC = "PHOENIX-COIN3D"
 N_PATTERN = (
     "1.....1",
     "11....1",
@@ -92,4 +96,43 @@ def build_frames(
     for index in range(count):
         angle = index * 2.0 * math.pi / count
         frames.append(tuple(render_coin_frame(angle, cols, rows)))
+    return tuple(frames)
+
+
+def load_coin_frames(path: str | Path | None = None) -> tuple[tuple[str, ...], ...]:
+    """Load the pre-rendered 3D coin asset, or return an empty tuple."""
+    try:
+        text = Path(path or ASSET_PATH).read_text(encoding="utf-8")
+    except OSError:
+        return ()
+    lines = text.splitlines()
+    if not lines:
+        return ()
+    header = lines[0].split()
+    if len(header) != 4 or header[0] != ASSET_MAGIC:
+        return ()
+    try:
+        columns, rows, count = (int(part) for part in header[1:])
+    except ValueError:
+        return ()
+    if not (8 <= columns <= 240 and 8 <= rows <= 160 and 1 <= count <= 360):
+        return ()
+    frames: list[tuple[str, ...]] = []
+    current: list[str] | None = None
+    for line in lines[1:]:
+        if line.startswith("#"):
+            if current is not None:
+                frames.append(tuple(current))
+            current = []
+        elif current is not None:
+            current.append(line.ljust(columns)[:columns])
+    if current is not None:
+        frames.append(tuple(current))
+    frames = [
+        frame
+        for frame in frames
+        if len(frame) == rows and set("".join(frame)) <= ASSET_CHARS
+    ]
+    if len(frames) != count:
+        return ()
     return tuple(frames)

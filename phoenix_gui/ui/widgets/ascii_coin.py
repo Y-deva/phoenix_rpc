@@ -12,10 +12,10 @@ from PyQt6.QtCore import QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PyQt6.QtWidgets import QWidget
 
-from phoenix_gui.core.ascii_art import build_frames
+from phoenix_gui.core.ascii_art import build_frames, load_coin_frames
 
 FRAME_INTERVAL_MS = 150
-MAX_FONT_PX = 18
+MAX_FONT_PX = 20
 MIN_FONT_PX = 5
 
 
@@ -27,6 +27,8 @@ class AsciiCoin(QWidget):
         settings,
         tokens: dict[str, str] | None = None,
         mono_family: str = "",
+        asset_path=None,
+        alpha: int = 92,
         parent=None,
     ) -> None:
         """Create the backdrop; *settings* drives visibility and animation."""
@@ -38,7 +40,8 @@ class AsciiCoin(QWidget):
         self._settings = settings
         self._tokens = dict(tokens or {})
         self._mono_family = mono_family
-        self._frames = build_frames()
+        self._alpha = max(0, min(255, int(alpha)))
+        self._frames = load_coin_frames(asset_path) or build_frames()
         self._index = 0
         self._timer = QTimer(self)
         self._timer.setInterval(FRAME_INTERVAL_MS)
@@ -107,32 +110,19 @@ class AsciiCoin(QWidget):
         color = QColor(self._tokens.get("muted", "#A7B1C2"))
         if not color.isValid():
             color = QColor("#A7B1C2")
-        color.setAlpha(70)
+        color.setAlpha(self._alpha)
         return color
 
     def _layout_font(self, rows: int, columns: int) -> tuple[QFont, int, int]:
-        """Return a monospace font plus glyph advance and line height."""
+        """Return a fixed-size monospace font plus glyph advance and line height."""
         family = self._mono_family or "Consolas"
-        available_w = max(1, self.width())
-        available_h = max(1, self.height())
-        size = int(
-            min(
-                available_w / max(1, columns) / 0.72,
-                available_h / max(1, rows) / 1.45,
-            )
-        )
-        size = max(MIN_FONT_PX, min(MAX_FONT_PX, size))
+        size = 18
         font = QFont(family)
         font.setStyleHint(QFont.StyleHint.Monospace)
         font.setPixelSize(size)
         metrics = QFontMetrics(font)
         advance = max(1, metrics.horizontalAdvance("█"))
-        while advance * columns > available_w and size > MIN_FONT_PX:
-            size -= 1
-            font.setPixelSize(size)
-            metrics = QFontMetrics(font)
-            advance = max(1, metrics.horizontalAdvance("█"))
-        return font, advance, max(size + 2, metrics.height())
+        return font, advance, max(size + 3, metrics.height())
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         if not self._frames or not self.isVisible():
@@ -142,20 +132,27 @@ class AsciiCoin(QWidget):
         columns = len(frame[0]) if rows else 0
         if not rows or not columns:
             return
+        font, advance, line_height = self._layout_font(rows, columns)
+        text_width = advance * columns
+        text_height = line_height * rows
+        scale = min(self.width() / text_width, self.height() / text_height)
+        if scale <= 0:
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        font, advance, line_height = self._layout_font(rows, columns)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.translate(
+            (self.width() - text_width * scale) / 2.0,
+            (self.height() - text_height * scale) / 2.0,
+        )
+        painter.scale(scale, scale)
         painter.setFont(font)
         painter.setPen(self._color())
-        width = advance * columns
-        height = line_height * rows
-        left = (self.width() - width) / 2.0
-        top = (self.height() - height) / 2.0
         metrics = QFontMetrics(font)
-        baseline = top + metrics.ascent()
+        baseline = metrics.ascent()
         for row, text in enumerate(frame):
             painter.drawText(
-                QRectF(left, baseline + row * line_height - metrics.ascent(), width, line_height),
+                QRectF(0, baseline + row * line_height - metrics.ascent(), text_width, line_height),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 text,
             )

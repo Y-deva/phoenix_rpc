@@ -50,16 +50,16 @@ def test_print_screen_key_hides_sensitive_data(window):
         Qt.KeyboardModifier.NoModifier,
     )
     QApplication.sendEvent(window, event)
-    assert window.privacy.hidden is True
+    assert window.privacy.effective is True
+    assert window.privacy.shielded is True
 
 
-def test_capture_protection_status_is_reported(window):
-    window.settings.screenshot_protection = False
-    window._apply_capture_protection()
+def test_screenshot_setting_toggles_from_settings_page(window):
+    window.navigate("settings")
     page = window._pages["settings"]
-    assert "отключена" in page.capture_status.text()
-    window.settings.screenshot_protection = True
-    window._apply_capture_protection()
+    assert page.screenshot_box.isChecked() == window.settings.screenshot_protection
+    page.screenshot_box.setChecked(not page.screenshot_box.isChecked())
+    assert window.settings.screenshot_protection is False
 
 
 def test_lock_overlay_roundtrip(window):

@@ -435,13 +435,16 @@ def build_stylesheet(
     ):
         color = theme.color(name)
         tokens[f"{name}_a"] = (
-            f"rgba({color.red()}, {color.green()}, {color.blue()}, 242)"
+            f"rgba({color.red()}, {color.green()}, {color.blue()}, 240)"
         )
         tokens[f"{name}_soft"] = (
             f"rgba({color.red()}, {color.green()}, {color.blue()}, 38)"
         )
         tokens[f"{name}_faint"] = (
             f"rgba({color.red()}, {color.green()}, {color.blue()}, 18)"
+        )
+        tokens[f"{name}_glass"] = (
+            f"rgba({color.red()}, {color.green()}, {color.blue()}, 232)"
         )
     stylesheet = _STYLESHEET
     for key, value in tokens.items():

@@ -6,11 +6,13 @@ import math
 
 from phoenix_gui.core.ascii_art import (
     ALLOWED_CHARS,
+    ASSET_CHARS,
     DEFAULT_COLS,
     DEFAULT_FRAMES,
     DEFAULT_ROWS,
     N_PATTERN,
     build_frames,
+    load_coin_frames,
     render_coin_frame,
 )
 
@@ -49,3 +51,23 @@ def test_n_pattern_shape():
     assert all(len(row) == 7 for row in N_PATTERN)
     assert N_PATTERN[0][0] == "1" and N_PATTERN[0][-1] == "1"
     assert DEFAULT_COLS >= 32 and DEFAULT_ROWS >= 12 and DEFAULT_FRAMES >= 24
+
+
+def test_pre_rendered_coin_asset_loads():
+    frames = load_coin_frames()
+    assert len(frames) == 48
+    assert len(frames[0]) == 52
+    assert all(len(line) == 94 for line in frames[0])
+    joined = "".join(frames[0])
+    assert set(joined) <= ASSET_CHARS
+    assert "█" in joined
+
+
+def test_missing_coin_asset_returns_empty(tmp_path):
+    assert load_coin_frames(tmp_path / "missing.txt") == ()
+
+
+def test_corrupted_coin_asset_returns_empty(tmp_path):
+    path = tmp_path / "coin.txt"
+    path.write_text("PHOENIX-COIN3D 4 4 2\n# frame\nabc\n", encoding="utf-8")
+    assert load_coin_frames(path) == ()

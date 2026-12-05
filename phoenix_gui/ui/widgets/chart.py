@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from datetime import datetime
 from typing import TYPE_CHECKING, Iterable, Sequence
 
@@ -11,22 +12,101 @@ matplotlib.use("QtAgg")
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
-from PyQt6.QtCore import QPointF, QRectF, Qt  # noqa: E402
+from matplotlib.patches import FancyBboxPatch  # noqa: E402
+from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal  # noqa: E402
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
     QAbstractScrollArea,
     QApplication,
     QFrame,
+    QHBoxLayout,
     QLabel,
+    QPushButton,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
 
+from .icons import icon  # noqa: E402
+
 from ...core.formatting import format_amount  # noqa: E402
 
 if TYPE_CHECKING:
     from ...i18n import TranslationManager
+
+
+def mask_numeric_artists(figure, tokens: dict[str, str]) -> None:
+    """Replace numeric tick/legend/annotation texts with rounded blocks.
+
+    The chart geometry stays visible; only values are covered, which is what
+    privacy mode needs on a graph.
+    """
+    canvas = figure.canvas
+    canvas.draw()
+    renderer = canvas.get_renderer()
+    artists = []
+    for axes in figure.axes:
+        for label in axes.get_xticklabels() + axes.get_yticklabels():
+            if label.get_visible() and _has_digits(label.get_text()):
+                artists.append(label)
+        for text in axes.texts:
+            if text.get_visible() and _has_digits(text.get_text()):
+                artists.append(text)
+        legend = axes.get_legend()
+        if legend is not None:
+            for text in legend.get_texts():
+                if text.get_visible() and _has_digits(text.get_text()):
+                    artists.append(text)
+    covered = []
+    for artist in artists:
+        try:
+            bbox = artist.get_window_extent(renderer)
+        except Exception:  # noqa: BLE001 - matplotlib artist quirks
+            continue
+        if bbox.width <= 0 or bbox.height <= 0:
+            continue
+        covered.append((bbox.x0, bbox.y0, bbox.width, bbox.height))
+        artist.set_visible(False)
+    if not covered:
+        return
+    width = float(figure.bbox.width)
+    height = float(figure.bbox.height)
+    fill = tokens.get("surface_alt", "#15181D")
+    border = tokens.get("border", "#22262D")
+    for x0, y0, box_width, box_height in covered:
+        patch = FancyBboxPatch(
+            (x0 / width, y0 / height),
+            box_width / width,
+            box_height / height,
+            boxstyle="round,pad=0.0008,rounding_size=0.0025",
+            transform=figure.transFigure,
+            facecolor=fill,
+            edgecolor=border,
+            linewidth=0.6,
+            zorder=1000,
+            clip_on=False,
+        )
+        figure.patches.append(patch)
+    canvas.draw_idle()
+
+
+def _has_digits(text: str) -> bool:
+    """Return whether a text contains any digit."""
+    return any(character.isdigit() for character in str(text))
+
+
+def _recorded(method):
+    """Remember the last plot call so privacy toggles can replay it."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        self._last = (method.__name__, args, kwargs)
+        result = method(self, *args, **kwargs)
+        if self._private:
+            mask_numeric_artists(self.canvas.figure, self._tokens)
+        return result
+
+    return wrapper
 
 
 class MplCanvas(FigureCanvasQTAgg):
@@ -56,6 +136,12 @@ class MplCanvas(FigureCanvasQTAgg):
             parent = parent.parentWidget()
         event.ignore()
 
+    def set_private_mode(self, hidden: bool) -> None:
+        """Forward privacy state to the owning ChartPanel."""
+        parent = self.parentWidget()
+        if isinstance(parent, ChartPanel):
+            parent.set_private_mode(hidden)
+
     def clear(self) -> None:
         """Remove all axes content."""
         self.figure.clear()
@@ -65,6 +151,8 @@ class MplCanvas(FigureCanvasQTAgg):
 
 class ChartPanel(QFrame):
     """Card with a title and a themed matplotlib chart."""
+
+    expandRequested = pyqtSignal()
 
     def __init__(
         self,
@@ -80,16 +168,32 @@ class ChartPanel(QFrame):
         self._title = title
         self._subtitle = subtitle
         self._tokens: dict[str, str] = {}
+        self._private = False
+        self._last: tuple[str, tuple, dict] | None = None
+        self._expandable = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 14)
         layout.setSpacing(6)
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(6)
         self.title_label = QLabel(title, self)
         self.title_label.setObjectName("CardTitle")
         self.subtitle_label = QLabel(subtitle, self)
         self.subtitle_label.setObjectName("HintText")
         self.subtitle_label.setWordWrap(True)
         self.subtitle_label.setVisible(bool(subtitle))
-        layout.addWidget(self.title_label)
+        self.expand_button = QPushButton(self)
+        self.expand_button.setObjectName("IconButton")
+        self.expand_button.setFixedSize(28, 28)
+        self.expand_button.setToolTip("Развернуть график")
+        self.expand_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.expand_button.clicked.connect(self.expandRequested.emit)
+        self.expand_button.hide()
+        header.addWidget(self.title_label)
+        header.addStretch(1)
+        header.addWidget(self.expand_button)
+        layout.addLayout(header)
         layout.addWidget(self.subtitle_label)
         self.canvas = MplCanvas(self)
         layout.addWidget(self.canvas, 1)
@@ -103,6 +207,30 @@ class ChartPanel(QFrame):
     def set_tokens(self, tokens: dict[str, str]) -> None:
         """Store the current theme colors used by the next draw."""
         self._tokens = dict(tokens)
+        if self._expandable:
+            self.expand_button.setIcon(
+                icon("maximize", self._muted_color(), 15)
+            )
+
+    def set_expandable(self, expandable: bool = True) -> None:
+        """Show a button that lets the caller open a larger chart."""
+        self._expandable = bool(expandable)
+        self.expand_button.setVisible(self._expandable)
+        if self._expandable:
+            self.expand_button.setIcon(icon("maximize", self._muted_color(), 15))
+
+    def set_private_mode(self, hidden: bool) -> None:
+        """Hide only numeric labels on the chart while privacy mode is on."""
+        hidden = bool(hidden)
+        if hidden == self._private:
+            return
+        self._private = hidden
+        if self._last is not None:
+            name, args, kwargs = self._last
+            self._last = None
+            getattr(self, name)(*args, **kwargs)
+        elif hidden:
+            mask_numeric_artists(self.canvas.figure, self._tokens)
 
     def set_subtitle(self, text: str) -> None:
         """Update the caption below the title."""
@@ -112,6 +240,7 @@ class ChartPanel(QFrame):
 
     def show_message(self, text: str) -> None:
         """Show a centered message instead of a chart."""
+        self._last = None
         self.canvas.clear()
         axes = self.canvas.axes
         axes.set_axis_off()
@@ -128,6 +257,7 @@ class ChartPanel(QFrame):
         )
         self.canvas.draw_idle()
 
+    @_recorded
     def plot_balance(
         self,
         labels: Sequence[str],
@@ -156,6 +286,7 @@ class ChartPanel(QFrame):
         self.canvas.figure.tight_layout(pad=0.6)
         self.canvas.draw_idle()
 
+    @_recorded
     def plot_balance_history(
         self,
         labels: Sequence[str],
@@ -192,6 +323,7 @@ class ChartPanel(QFrame):
         self.canvas.figure.tight_layout(pad=0.6)
         self.canvas.draw_idle()
 
+    @_recorded
     def plot_market(
         self,
         labels: Sequence[str],
@@ -236,6 +368,7 @@ class ChartPanel(QFrame):
         self.canvas.figure.tight_layout(pad=0.6)
         self.canvas.draw_idle()
 
+    @_recorded
     def plot_activity(
         self,
         labels: Sequence[str],
@@ -283,6 +416,7 @@ class ChartPanel(QFrame):
         self.canvas.figure.tight_layout(pad=0.6)
         self.canvas.draw_idle()
 
+    @_recorded
     def plot_distribution(
         self,
         items: Sequence[tuple[str, float]],
@@ -340,6 +474,7 @@ class ChartPanel(QFrame):
         self.canvas.figure.subplots_adjust(left=0.0, right=0.68, top=0.96, bottom=0.04)
         self.canvas.draw_idle()
 
+    @_recorded
     def plot_top_addresses(
         self,
         items: Sequence[tuple[str, float]],
@@ -422,6 +557,10 @@ class Sparkline(QWidget):
         self._color = QColor(color)
         self.setMinimumHeight(34)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_private_mode(self, hidden: bool) -> None:
+        """A sparkline has no numeric labels; keep its geometry visible."""
+        self._private = bool(hidden)
 
     def set_values(self, values: Iterable[float], color: str | None = None) -> None:
         """Replace the series and repaint."""

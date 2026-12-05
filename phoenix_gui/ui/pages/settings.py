@@ -56,7 +56,7 @@ VERBOSITY_HINTS = {
 
 
 class SettingsPage(ScrollPage):
-    """Configure appearance, background media, daemon and connection."""
+    """Configure appearance, privacy, daemon and connection."""
 
     page_id = "settings"
     page_title = "Настройки"
@@ -76,7 +76,6 @@ class SettingsPage(ScrollPage):
         self._draft_custom: dict[str, str] = {}
         self._draft_theme_key = self.settings.theme
         self._sound_player: SoundPlayer | None = None
-        self._capture_ok: bool | None = None
         self.translations: TranslationManager | None = getattr(
             context, "translations", None
         )
@@ -89,7 +88,6 @@ class SettingsPage(ScrollPage):
         self._build_appearance()
         self._build_behavior()
         self._build_security()
-        self._build_media()
         self._build_sound()
         self._build_connection()
         self._build_daemon()
@@ -400,81 +398,6 @@ class SettingsPage(ScrollPage):
         )
         form.addRow("Безопасность", self.confirm_send_box)
 
-    def _build_media(self) -> None:
-        """Local image or video backdrop with dim and blur."""
-        card, form = self._section(
-            "Фон приложения",
-            "Локальный файл не загружается в сеть и не нагружает сервер",
-        )
-        self.media_enabled_box = QCheckBox("Показывать медиафон")
-        self.media_enabled_box.setToolTip(
-            "Показывать локальное изображение или видео за интерфейсом"
-        )
-        self.media_enabled_box.toggled.connect(
-            lambda checked: self.settings.set("media/enabled", checked)
-        )
-        form.addRow("Медиа", self.media_enabled_box)
-
-        self.media_path = PathField(
-            mode="file",
-            caption="Выбрать",
-            filter_text=(
-                "Изображения (*.png *.jpg *.jpeg *.webp *.bmp);;"
-                "Видео (*.mp4 *.webm *.mov *.mkv);;Все файлы (*)"
-            ),
-        )
-        self.media_path.setToolTip(
-            "Поддерживаются PNG, JPEG, WebP, BMP, MP4, WebM и MOV"
-        )
-        self.media_path.pathChanged.connect(self._on_media_path)
-        form.addRow("Файл", self.media_path)
-
-        clear_row = QHBoxLayout()
-        clear_row.addStretch(1)
-        self.media_clear = QPushButton("Убрать фон")
-        self.media_clear.setObjectName("GhostButton")
-        self.media_clear.setToolTip("Вернуть сгенерированный фон")
-        self.media_clear.clicked.connect(self._clear_media)
-        clear_row.addWidget(self.media_clear)
-        form.addRow("", clear_row)
-
-        self.dim_slider = QSlider(Qt.Orientation.Horizontal)
-        self.dim_slider.setRange(0, 90)
-        self.dim_slider.setToolTip(
-            "Затемнение фона: 0 - без затемнения, 90 - почти черный"
-        )
-        self.dim_value = QLabel("58 %")
-        self.dim_value.setObjectName("Mono")
-        self.dim_value.setFixedWidth(52)
-        self.dim_slider.valueChanged.connect(self._on_dim_changed)
-        dim_row = QHBoxLayout()
-        dim_row.addWidget(self.dim_slider, 1)
-        dim_row.addWidget(self.dim_value)
-        form.addRow("Затемнение", dim_row)
-
-        self.blur_slider = QSlider(Qt.Orientation.Horizontal)
-        self.blur_slider.setRange(0, 40)
-        self.blur_slider.setToolTip("Размытие фона: 0 - четкое изображение")
-        self.blur_value = QLabel("10")
-        self.blur_value.setObjectName("Mono")
-        self.blur_value.setFixedWidth(52)
-        self.blur_slider.valueChanged.connect(self._on_blur_changed)
-        blur_row = QHBoxLayout()
-        blur_row.addWidget(self.blur_slider, 1)
-        blur_row.addWidget(self.blur_value)
-        form.addRow("Размытие", blur_row)
-
-        self.pan_box = QCheckBox("Медленно перемещать фон")
-        self.pan_box.setToolTip("Отключите для экономии ресурсов на слабых машинах")
-        self.pan_box.toggled.connect(
-            lambda checked: self.settings.set("media/pan", checked)
-        )
-        form.addRow("", self.pan_box)
-
-        hint = QLabel("Файл можно перетащить прямо в окно приложения.")
-        hint.setObjectName("HintText")
-        form.addRow("", hint)
-
     def _build_sound(self) -> None:
         """Optional synthesized interface sounds."""
         card, form = self._section("Звуки", "Короткие сигналы без внешних файлов")
@@ -680,14 +603,6 @@ class SettingsPage(ScrollPage):
             self.confirm_send_box.setChecked(self.settings.confirm_send)
             self._sync_security()
 
-            self.media_enabled_box.setChecked(self.settings.media_enabled)
-            self.media_path.set_path(self.settings.media_path)
-            self.dim_slider.setValue(self.settings.media_dim)
-            self.dim_value.setText(f"{self.settings.media_dim} %")
-            self.blur_slider.setValue(self.settings.media_blur)
-            self.blur_value.setText(str(self.settings.media_blur))
-            self.pan_box.setChecked(self.settings.media_pan)
-
             self.sounds_box.setChecked(self.settings.sounds_enabled)
             self.volume_slider.setValue(self.settings.sound_volume)
             self.volume_value.setText(f"{self.settings.sound_volume} %")
@@ -734,10 +649,6 @@ class SettingsPage(ScrollPage):
             self.scale_slider.setValue(int(value))
             self.scale_value.setText(f"{int(value)} %")
             self._syncing = False
-        elif key == "media/enabled":
-            self.media_enabled_box.setChecked(bool(value))
-        elif key == "media/path":
-            self.media_path.set_path(str(value))
         elif key == "daemon/binary":
             self.binary_field.set_path(str(value))
         elif key == "daemon/datadir":
@@ -753,7 +664,7 @@ class SettingsPage(ScrollPage):
 
 
     def _build_security(self) -> None:
-        """Privacy switches, screen-capture guard and the local vault."""
+        """Privacy switches, screenshot masking and the local vault."""
         _card, form = self._section(
             "Приватность и безопасность",
             "Скрытие данных, блокировка по простою и шифрование локальных секретов",
@@ -767,9 +678,10 @@ class SettingsPage(ScrollPage):
         )
         form.addRow(self.auto_hide_box)
 
-        self.screenshot_box = QCheckBox("Запретить захват окна скриншотами (Windows)")
+        self.screenshot_box = QCheckBox("Скрывать данные при скриншоте")
         self.screenshot_box.setToolTip(
-            "SetWindowDisplayAffinity: окно исключается из захвата экрана и записи"
+            "При нажатии PrintScreen и при копировании изображения в буфер обмена "
+            "чувствительные данные мгновенно заменяются заглушками"
         )
         self.screenshot_box.toggled.connect(
             lambda checked: self.settings.set(
@@ -777,11 +689,6 @@ class SettingsPage(ScrollPage):
             )
         )
         form.addRow(self.screenshot_box)
-
-        self.capture_status = QLabel("Статус защиты проверяется при показе окна")
-        self.capture_status.setObjectName("HintText")
-        self.capture_status.setWordWrap(True)
-        form.addRow("", self.capture_status)
 
         integrity_row = QHBoxLayout()
         integrity_row.setSpacing(8)
@@ -961,12 +868,6 @@ class SettingsPage(ScrollPage):
         self.vaultChanged.emit()
         self.statusMessage.emit("Хранилище удалено", 4000)
 
-    def set_capture_status(self, text: str, ok: bool) -> None:
-        """Display whether the OS accepted the screen-capture exclusion."""
-        self._capture_ok = ok
-        self.capture_status.setText(text)
-        self._paint_capture_status()
-
     def _check_integrity(self) -> None:
         """Verify the vault envelope and the local history database."""
         parts: list[str] = []
@@ -990,15 +891,6 @@ class SettingsPage(ScrollPage):
         token = "positive" if healthy else "negative"
         self.integrity_status.setStyleSheet(
             f"color: {self.tokens.get(token, '#E06C7B')};"
-        )
-
-    def _paint_capture_status(self) -> None:
-        """Recolor the capture status using the active theme."""
-        if self._capture_ok is None:
-            return
-        token = "positive" if self._capture_ok else "warning"
-        self.capture_status.setStyleSheet(
-            f"color: {self.tokens.get(token, '#D6B36A')};"
         )
 
     def _on_theme_changed(self, index: int) -> None:
@@ -1172,40 +1064,11 @@ class SettingsPage(ScrollPage):
         self._set_appearance_status("Применено", dirty=False)
         self.statusMessage.emit("Оформление применено", 2500)
 
-    def _on_dim_changed(self, value: int) -> None:
-        """Persist the media dim level."""
-        self.dim_value.setText(f"{value} %")
-        if not self._syncing:
-            self.settings.media_dim = value
-
-    def _on_blur_changed(self, value: int) -> None:
-        """Persist the media blur radius."""
-        self.blur_value.setText(str(value))
-        if not self._syncing:
-            self.settings.media_blur = value
-
     def _on_volume_changed(self, value: int) -> None:
         """Persist the sound volume."""
         self.volume_value.setText(f"{value} %")
         if not self._syncing:
             self.settings.sound_volume = value
-
-    def _on_media_path(self, path: str) -> None:
-        """Store a chosen background file and enable the backdrop."""
-        if self._syncing:
-            return
-        self.settings.media_path = path
-        if path:
-            self.media_enabled_box.setChecked(True)
-            self.settings.media_enabled = True
-
-    def _clear_media(self) -> None:
-        """Remove the custom background."""
-        self.media_path.set_path("")
-        self.settings.media_path = ""
-        self.media_enabled_box.setChecked(False)
-        self.settings.media_enabled = False
-        self.statusMessage.emit("Медиафон отключен", 3000)
 
     def _save_connection(self) -> None:
         """Persist proxy credentials and notify the shell."""
@@ -1334,5 +1197,4 @@ class SettingsPage(ScrollPage):
         self.connection_status.setStyleSheet("")
         self.daemon_status.setStyleSheet("")
         self.vault_save_button.setIcon(icon("lock", muted, 15))
-        self._paint_capture_status()
         self._update_theme_preview()

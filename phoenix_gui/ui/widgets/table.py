@@ -12,8 +12,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-from PyQt6.QtCore import QPoint, QPointF, QSize, Qt
-from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPolygonF
+from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt
+from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPolygonF
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -99,6 +99,68 @@ class SortHeaderView(QHeaderView):
         painter.restore()
 
 
+class _TableCellMask(QWidget):
+    """Rounded blocks that cover numeric cells without hiding the table."""
+
+    def __init__(self, table: "SortableTable") -> None:
+        """Attach the mask to the table viewport."""
+        super().__init__(table.viewport())
+        self.setObjectName("PrivacyMask")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self._table = table
+        self._tokens: dict[str, str] = {}
+        self.setGeometry(table.viewport().rect())
+        table.viewport().installEventFilter(self)
+        table.viewport().destroyed.connect(self.deleteLater)
+        table.verticalScrollBar().valueChanged.connect(self.update)
+        table.horizontalScrollBar().valueChanged.connect(self.update)
+        table.itemChanged.connect(lambda _item: self.update())
+
+    def eventFilter(self, obj, event):  # noqa: N802 - Qt API
+        """Track viewport resizes."""
+        if event.type() == QEvent.Type.Resize:
+            self.setGeometry(self._table.viewport().rect())
+        return False
+
+    def set_tokens(self, tokens: dict[str, str]) -> None:
+        """Update the mask colors."""
+        self._tokens = dict(tokens)
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt API
+        """Paint opaque rounded blocks over every numeric cell."""
+        table = self._table
+        if table.rowCount() == 0:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(QColor(self._tokens.get("border", "#22262D")))
+        painter.setBrush(QColor(self._tokens.get("surface_alt", "#15181D")))
+        viewport_height = table.viewport().height()
+        for row in range(table.rowCount()):
+            y = table.rowViewportPosition(row)
+            height = table.rowHeight(row)
+            if y + height < 0 or y > viewport_height:
+                continue
+            for column in range(table.columnCount()):
+                item = table.item(row, column)
+                if item is None:
+                    continue
+                text = item.text()
+                if not any(character.isdigit() for character in text):
+                    continue
+                x = table.columnViewportPosition(column)
+                width = table.columnWidth(column)
+                if width <= 0:
+                    continue
+                rect = QRectF(x + 3, y + 8, max(4, width - 6), max(4, height - 16))
+                path = QPainterPath()
+                path.addRoundedRect(rect, 4.0, 4.0)
+                painter.drawPath(path)
+        painter.end()
+
+
 class SortableTable(QTableWidget):
     """A read-only table with sorting, filtering and an empty overlay."""
 
@@ -121,6 +183,9 @@ class SortableTable(QTableWidget):
         )
         self._empty.hide()
         self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        self._private = False
+        self._privacy_mask = _TableCellMask(self)
+        self._privacy_mask.hide()
         self._build(columns)
         self._configure()
 
@@ -163,6 +228,18 @@ class SortableTable(QTableWidget):
         header = self.horizontalHeader()
         if isinstance(header, SortHeaderView):
             header.set_arrow_color(color)
+
+    def set_private_mode(self, hidden: bool) -> None:
+        """Cover only numeric cells, leaving the table structure visible."""
+        self._private = bool(hidden)
+        self._privacy_mask.setVisible(self._private)
+        if self._private:
+            self._privacy_mask.raise_()
+            self._privacy_mask.update()
+
+    def set_privacy_tokens(self, tokens: dict[str, str]) -> None:
+        """Recolor privacy blocks for the active theme."""
+        self._privacy_mask.set_tokens(tokens)
 
     def set_empty_message(
         self, title: str, description: str = "", icon_name: str = "info"

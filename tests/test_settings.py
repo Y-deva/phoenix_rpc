@@ -11,7 +11,6 @@ def test_defaults_are_available(tmp_path: Path):
     assert store.verbosity == 1
     assert store.refresh_seconds == 20
     assert store.confirm_send is True
-    assert store.media_enabled is False
 
 
 def test_set_get_and_typed_bool(tmp_path: Path):

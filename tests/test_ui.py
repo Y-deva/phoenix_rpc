@@ -177,28 +177,6 @@ def test_qr_widget_draws(qtbot):
     assert not image.isNull()
 
 
-def test_media_backdrop_loads_local_image(qtbot, settings, window, tmp_path):
-    from PyQt6.QtGui import QColor, QImage
-
-    from phoenix_gui.core.media import MediaBackdrop
-
-    image = QImage(320, 200, QImage.Format.Format_RGB32)
-    image.fill(QColor("#335577"))
-    path = tmp_path / "backdrop.png"
-    assert image.save(str(path))
-    settings.media_path = str(path)
-    settings.media_enabled = True
-    settings.media_dim = 45
-    backdrop = MediaBackdrop(settings, window.themes.theme)
-    qtbot.addWidget(backdrop)
-    backdrop.resize(640, 360)
-    backdrop.show()
-    qtbot.wait(200)
-    assert backdrop.has_media
-    assert backdrop.source_path == str(path)
-    assert not backdrop.grab().isNull()
-
-
 def test_simple_send_creates_transaction(window, qtbot):
     window.settings.set("behavior/confirm_send", False)
     window.navigate("send")
@@ -306,32 +284,37 @@ def test_coin_selection_survives_refresh(window, qtbot):
     assert states.count(Qt.CheckState.Checked) == 2
 
 
-def test_privacy_toggle_blurs_balances_and_statistics(window, qtbot):
-    """The eye button hides numeric data globally and restores it."""
+def test_privacy_toggle_masks_balances_and_statistics(window, qtbot):
+    """The eye button replaces numeric data with masks and restores it."""
+    from phoenix_gui.ui.widgets.privacy import MaskBlock
+
     window.navigate("overview")
     page = window.current_page
     qtbot.waitUntil(lambda: not page._refreshing, timeout=6000)
-    assert page.balance_label.graphicsEffect() is None
     assert window.privacy.hidden is False
+    assert page.balance_label.findChild(MaskBlock) is not None
+    assert page.balance_label.findChild(MaskBlock).isHidden()
 
     page.privacy_button.click()
-    qtbot.wait(80)
+    qtbot.wait(120)
     assert window.privacy.hidden is True
-    assert page.balance_label.graphicsEffect() is not None
-    assert page.activity_chart.canvas.graphicsEffect() is not None
-    assert page.pending_card.value_label.graphicsEffect() is not None
+    block = page.balance_label.findChild(MaskBlock)
+    assert block is not None and not block.isHidden()
+    assert page.activity_chart._private is True
     assert window.settings.get("privacy/hidden") is True
 
     window.navigate("transactions")
     qtbot.waitUntil(lambda: not window.current_page._refreshing, timeout=6000)
-    assert window.current_page.table.viewport().graphicsEffect() is not None
+    assert window.current_page.table._private is True
+    assert window.current_page.table._privacy_mask.isVisible()
 
     window.navigate("overview")
+    qtbot.wait(120)
     page.privacy_button.click()
-    qtbot.wait(80)
+    qtbot.wait(120)
     assert window.privacy.hidden is False
-    assert page.balance_label.graphicsEffect() is None
-    assert window.current_page.activity_chart.canvas.graphicsEffect() is None
+    assert page.balance_label.findChild(MaskBlock).isHidden()
+    assert page.activity_chart._private is False
 
 
 def test_privacy_state_round_trips_through_settings(settings):

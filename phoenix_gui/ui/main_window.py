@@ -29,8 +29,7 @@ from ..core.errors import humanize_error
 from ..core.formatting import format_int, format_percent
 from ..core.history import BalanceHistoryStore
 from ..core.market import MarketClient
-from ..core.media import MediaBackdrop
-from ..core.security import SecretVault, set_capture_exclusion
+from ..core.security import SecretVault
 from ..core.sounds import SoundPlayer
 from ..core.sync import SyncStatus, build_sync_status, load_parser_progress
 from ..i18n import SOURCE_LANGUAGE, TranslationManager
@@ -117,7 +116,6 @@ class MainWindow(QMainWindow):
         if settings.vault is None:
             settings.attach_vault(self.vault)
         self._last_activity = time.monotonic()
-        self._capture_protected = False
         self.context = PageContext(
             service=service,
             settings=settings,
@@ -144,6 +142,11 @@ class MainWindow(QMainWindow):
         self._motion = Motion(settings, self)
         self._build_shell()
         self._build_pages()
+        self.privacy.set_tokens(self.themes.tokens)
+        self.privacy.install_root(self)
+        self._clipboard = QApplication.clipboard()
+        if self._clipboard is not None:
+            self._clipboard.dataChanged.connect(self._on_clipboard_changed)
         self._build_lock_overlay()
         self._build_daemon()
         self._bind_shortcuts()
@@ -209,19 +212,14 @@ class MainWindow(QMainWindow):
         self._apply_window_title()
         self.setMinimumSize(1120, 720)
         self.resize(1360, 880)
-        self.setAcceptDrops(True)
-        self.backdrop = MediaBackdrop(self.settings, self.themes.theme, self)
+        self.backdrop = QWidget(self)
         self.backdrop.setObjectName("RootBackdrop")
-        self.backdrop.mediaError.connect(
-            lambda message: self.toast.error(message, title="Медиафон")
-        )
-        self.backdrop.mediaDropped.connect(self._on_media_dropped)
         self.setCentralWidget(self.backdrop)
         self.ascii_coin = AsciiCoin(
             self.settings,
             self.themes.tokens,
             self.themes.mono_family,
-            self.backdrop,
+            parent=self.backdrop,
         )
         self.ascii_coin.lower()
         self.toast = ToastManager(
@@ -237,11 +235,11 @@ class MainWindow(QMainWindow):
         height = self.backdrop.height()
         if width <= 0 or height <= 0:
             return
-        coin_width = int(width * 0.62)
-        coin_height = int(height * 0.82)
+        coin_width = int(width * 0.72)
+        coin_height = int(height * 0.86)
         self.ascii_coin.setGeometry(
-            max(0, width - coin_width - 8),
-            max(0, height - coin_height - 26),
+            max(0, width - coin_width - 34),
+            int(height * 0.11),
             coin_width,
             coin_height,
         )
@@ -512,6 +510,7 @@ class MainWindow(QMainWindow):
         self.settings.set("behavior/last_page", page_id)
         self._update_nav_icons()
         page.activate()
+        self.privacy.refresh_targets()
         if self._motion is not None:
             self._motion.page_in(page)
         if self.translations.language != SOURCE_LANGUAGE:
@@ -855,11 +854,6 @@ class MainWindow(QMainWindow):
                 current.refresh()
         elif key == "daemon/autostart" and self.settings.daemon_autostart:
             self._maybe_start_daemon()
-        elif key in (
-            "privacy/auto_hide",
-            "privacy/screenshot_protection",
-        ):
-            self._apply_capture_protection()
         elif key == "security/auto_lock_minutes":
             self._last_activity = time.monotonic()
 
@@ -902,7 +896,7 @@ class MainWindow(QMainWindow):
         """Recolor icons, brand mark and page-specific details."""
         self.setWindowIcon(app_icon(theme))
         self.brand_label.setPixmap(brand_mark(theme, 38))
-        self.backdrop.set_theme(theme)
+        self.privacy.set_tokens(theme.tokens)
         self.ascii_coin.set_tokens(theme.tokens)
         self.ascii_coin.set_mono_family(self.themes.mono_family)
         muted = theme.color("muted")
@@ -961,21 +955,24 @@ class MainWindow(QMainWindow):
         return super().eventFilter(obj, event)
 
     def _shield_from_screenshot(self) -> None:
-        """Hide sensitive labels immediately when a capture key is pressed."""
-        was_hidden = self.privacy.hidden
-        self.privacy.set_hidden(True)
-        if not was_hidden:
-            self._shield_timer.start(1600)
+        """Mask sensitive data without hiding or blurring the window."""
+        if not self.settings.screenshot_protection:
+            return
+        self.privacy.shield()
 
-    def _end_screenshot_shield(self) -> None:
-        """Reveal balances again after a screenshot attempt."""
-        self.privacy.set_hidden(False)
+    def _on_clipboard_changed(self) -> None:
+        """Treat a copied image as a screenshot attempt."""
+        if not self.settings.screenshot_protection:
+            return
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            return
+        mime = clipboard.mimeData()
+        if mime is not None and mime.hasImage():
+            self._shield_from_screenshot()
 
     def _setup_auto_lock(self) -> None:
         """Check idle time periodically while the vault is unlocked."""
-        self._shield_timer = QTimer(self)
-        self._shield_timer.setSingleShot(True)
-        self._shield_timer.timeout.connect(self._end_screenshot_shield)
         self._auto_lock_timer = QTimer(self)
         self._auto_lock_timer.setInterval(15000)
         self._auto_lock_timer.timeout.connect(self._check_auto_lock)
@@ -1017,34 +1014,9 @@ class MainWindow(QMainWindow):
         self.toast.success("Хранилище разблокировано", title="Приватность")
 
     def _on_vault_changed(self) -> None:
-        """Reapply protections and reconnect after the vault changes."""
-        self._apply_capture_protection()
+        """Reconnect after the vault changes."""
         if self.settings.vault_unlocked:
             self._last_activity = time.monotonic()
-
-    def _apply_capture_protection(self) -> None:
-        """Exclude the window from screen capture when Windows supports it."""
-        page = self._pages.get("settings")
-        if not self.settings.screenshot_protection:
-            self._capture_protected = False
-            if page is not None:
-                page.set_capture_status(
-                    "Защита от захвата отключена в настройках", True
-                )
-            return
-        protected = set_capture_exclusion(int(self.winId()))
-        self._capture_protected = protected
-        if page is not None:
-            if protected:
-                page.set_capture_status(
-                    "Окно исключено из захвата экрана (WDA_EXCLUDEFROMCAPTURE)",
-                    True,
-                )
-            else:
-                page.set_capture_status(
-                    "Windows не подтвердил защиту: окно скрывает данные при потере фокуса",
-                    False,
-                )
 
     def _restore_geometry(self) -> None:
         """Restore the previous window size and position."""
@@ -1082,12 +1054,6 @@ class MainWindow(QMainWindow):
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
 
-    def _on_media_dropped(self, path: str) -> None:
-        """Use a file dropped on the window as the local backdrop."""
-        self.settings.media_path = path
-        self.settings.media_enabled = True
-        self.toast.success("Фон приложения обновлен", title="Медиафон")
-
     def _raise_window(self) -> None:
         """Bring the window to the foreground."""
         self.showNormal()
@@ -1116,7 +1082,7 @@ class MainWindow(QMainWindow):
         """Save state and stop a daemon owned by this window."""
         self._save_geometry()
         self.closing.emit()
-        for timer_name in ("_shield_timer", "_auto_lock_timer"):
+        for timer_name in ("_auto_lock_timer",):
             timer = getattr(self, timer_name, None)
             if timer is not None:
                 timer.stop()
@@ -1143,7 +1109,6 @@ class MainWindow(QMainWindow):
         super().showEvent(event)
         if not hasattr(self, "tray"):
             self._setup_tray()
-        self._apply_capture_protection()
         if not self._intro_played:
             self._intro_played = True
             if self._motion is not None:

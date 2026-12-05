@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
@@ -33,6 +34,7 @@ from ...rpc.models import (
     Utxo,
 )
 from ...rpc.service import balance_summary, derive_addresses
+from ..widgets.ascii_coin import AsciiCoin
 from ..widgets.card import Card, EmptyState, KeyValueRow, Pill, StatCard, action_button
 from ..widgets.chart import ChartPanel, Sparkline
 from ..widgets.fields import IconButton
@@ -40,6 +42,7 @@ from ..widgets.rows import TransactionRow
 from .base import ScrollPage
 
 HISTORY_DAYS = 30
+COIN_ASSET = Path(__file__).resolve().parents[2] / "assets" / "coin3d_small.txt"
 
 
 class OverviewPage(ScrollPage):
@@ -76,6 +79,7 @@ class OverviewPage(ScrollPage):
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(14)
         top.addWidget(self._build_hero(), 3)
+        top.addWidget(self._build_coin_card(), 0)
         top.addWidget(self._build_network(), 2)
         self.body.addLayout(top)
 
@@ -92,6 +96,8 @@ class OverviewPage(ScrollPage):
             "Цена и объём, USD · публичный API",
             translations=self.context.translations,
         )
+        self.market_chart.set_expandable(True)
+        self.market_chart.expandRequested.connect(self._open_market_chart)
         charts.addWidget(self.history_chart, 3)
         charts.addWidget(self.market_chart, 2)
         self.body.addLayout(charts)
@@ -135,6 +141,29 @@ class OverviewPage(ScrollPage):
         if self.context.privacy is not None:
             self.context.privacy.changed.connect(self._on_privacy_changed)
             self._sync_privacy_button()
+
+    def _build_coin_card(self) -> Card:
+        """Show the rotating 3D coin as a compact dashboard card."""
+        card = Card(padding=12, spacing=4)
+        card.setFixedWidth(196)
+        title = QLabel("Монета NovaCoin")
+        title.setObjectName("CardTitle")
+        hint = QLabel("3D-рендер · 48 углов")
+        hint.setObjectName("HintText")
+        card.add(title)
+        card.add(hint)
+        self.coin_card = card
+        self.coin_view = AsciiCoin(
+            self.context.settings,
+            self.tokens,
+            self.context.themes.mono_family,
+            asset_path=COIN_ASSET,
+            alpha=220,
+            parent=card,
+        )
+        self.coin_view.setMinimumHeight(168)
+        card.add(self.coin_view, 1)
+        return card
 
     def _build_hero(self) -> Card:
         """Build the primary balance card."""
@@ -538,6 +567,22 @@ class OverviewPage(ScrollPage):
         state = "кэш" if series.stale else series.source
         self.market_chart.set_subtitle(f"Цена и объём, USD · {state} · {stamp}")
 
+    def _open_market_chart(self) -> None:
+        """Open the advanced market chart with indicators and panning."""
+        if self._market_series is None or not self._market_series.has_data:
+            return
+        from ..dialogs.market_chart import MarketChartDialog
+
+        privacy = self.context.privacy
+        dialog = MarketChartDialog(
+            self._market_series,
+            self.tokens,
+            translations=self.context.translations,
+            parent=self.window(),
+            mask_numbers=bool(privacy is not None and privacy.effective),
+        )
+        dialog.exec()
+
     def _on_market_error(self, error: BaseException) -> None:
         """Fall back to the cached market snapshot on network errors."""
         if self._market_series is None:
@@ -703,6 +748,8 @@ class OverviewPage(ScrollPage):
     def apply_theme(self) -> None:
         """Refresh chart colors and icons after a theme change."""
         tokens = self.tokens
+        if hasattr(self, "coin_view"):
+            self.coin_view.set_tokens(tokens)
         self.hero_spark.set_values(
             self._history_series(14), tokens.get("accent", "#E6EAF0")
         )

@@ -54,11 +54,6 @@ DEFAULTS: dict[str, Any] = {
     "daemon/datadir": "",
     "daemon/extra_args": "",
     "daemon/start_timeout": 40,
-    "media/enabled": False,
-    "media/path": "",
-    "media/dim": 58,
-    "media/blur": 10,
-    "media/pan": True,
     "sounds/enabled": False,
     "sounds/volume": 35,
     "console/history": "[]",
@@ -519,7 +514,7 @@ class Settings(QObject):
 
     @property
     def screenshot_protection(self) -> bool:
-        """Return whether the window opts out of Windows capture."""
+        """Return whether data is masked while a screenshot is taken."""
         return bool(self.get("privacy/screenshot_protection"))
 
     @screenshot_protection.setter
@@ -639,57 +634,6 @@ class Settings(QObject):
     def daemon_start_timeout(self, value: int) -> None:
         """Set the daemon_start_timeout value."""
         self.set("daemon/start_timeout", max(10, min(180, int(value))))
-
-    # Media ----------------------------------------------------------
-    @property
-    def media_enabled(self) -> bool:
-        """Return whether a custom local backdrop is enabled."""
-        return bool(self.get("media/enabled"))
-
-    @media_enabled.setter
-    def media_enabled(self, value: bool) -> None:
-        """Set the media_enabled value."""
-        self.set("media/enabled", value)
-
-    @property
-    def media_path(self) -> str:
-        """Return the local image or video used as a backdrop."""
-        return str(self.get("media/path") or "")
-
-    @media_path.setter
-    def media_path(self, value: str) -> None:
-        """Set the media_path value."""
-        self.set("media/path", value)
-
-    @property
-    def media_dim(self) -> int:
-        """Return the backdrop dimming strength in percent."""
-        return max(0, min(90, int(self.get("media/dim"))))
-
-    @media_dim.setter
-    def media_dim(self, value: int) -> None:
-        """Set the media_dim value."""
-        self.set("media/dim", max(0, min(90, int(value))))
-
-    @property
-    def media_blur(self) -> int:
-        """Return the backdrop blur radius."""
-        return max(0, min(40, int(self.get("media/blur"))))
-
-    @media_blur.setter
-    def media_blur(self, value: int) -> None:
-        """Set the media_blur value."""
-        self.set("media/blur", max(0, min(40, int(value))))
-
-    @property
-    def media_pan(self) -> bool:
-        """Return whether a subtle Ken Burns pan is enabled."""
-        return bool(self.get("media/pan"))
-
-    @media_pan.setter
-    def media_pan(self, value: bool) -> None:
-        """Set the media_pan value."""
-        self.set("media/pan", value)
 
     # Sounds ---------------------------------------------------------
     @property
