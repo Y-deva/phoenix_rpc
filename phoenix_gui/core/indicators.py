@@ -80,9 +80,16 @@ class Indicator:
     bands: bool = False
 
 
-def _to_arrays(prices: Iterable[float], volumes: Iterable[float]) -> tuple[Array, Array]:
+def _to_arrays(
+    prices: Iterable[float],
+    volumes: Iterable[float] | None,
+) -> tuple[Array, Array]:
     price = np.asarray(list(prices), dtype=float)
-    volume = np.asarray(list(volumes), dtype=float)
+    volume = (
+        np.zeros_like(price)
+        if volumes is None
+        else np.asarray(list(volumes), dtype=float)
+    )
     if price.size == 0:
         return price, volume
     if volume.size < price.size:

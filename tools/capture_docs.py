@@ -175,6 +175,12 @@ def main() -> int:
     _wait(200)
     _save(window, output / "overview-dashboard.png")
 
+    overview._toggle_market_expanded()
+    _wait(650)
+    _save(window, output / "chart-expanded.png")
+    overview._toggle_market_expanded()
+    _wait(350)
+
     window.privacy.set_hidden(True)
     _wait(250)
     _save(window, output / "overview-privacy.png")

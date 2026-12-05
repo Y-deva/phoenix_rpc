@@ -25,10 +25,10 @@ RAMP = " .·:-=+*#%@"
 # Ramp tuned for a metallic look: sparse highlights, dense mid-tones.
 COIN_RAMP = " .·░▒▓█"
 RADIUS = 1.0
-HALF_THICKNESS = 0.12
+HALF_THICKNESS = 0.085
 CAMERA_Z = 3.2
 TAN_HALF = 0.42
-KEY = np.asarray([-0.40, 0.56, 0.72], dtype=float)
+KEY = np.asarray([0.55, 0.62, 0.56], dtype=float)
 KEY /= np.linalg.norm(KEY)
 
 
@@ -65,14 +65,14 @@ def _n_mask(size: int = 640) -> np.ndarray:
     font = None
     for path in candidates:
         if path.exists():
-            font = ImageFont.truetype(str(path), int(size * 0.72))
+            font = ImageFont.truetype(str(path), int(size * 0.66))
             break
     if font is None:
         try:
             import matplotlib
 
             fallback = Path(matplotlib.get_data_path()) / "fonts" / "ttf" / "DejaVuSans-Bold.ttf"
-            font = ImageFont.truetype(str(fallback), int(size * 0.72))
+            font = ImageFont.truetype(str(fallback), int(size * 0.66))
         except Exception:  # pragma: no cover - defensive fallback
             font = ImageFont.load_default()
     draw.text((size / 2, size * 0.52), "N", font=font, fill=255, anchor="mm")
@@ -81,10 +81,11 @@ def _n_mask(size: int = 640) -> np.ndarray:
     return np.clip(mask.astype(float) / 255.0, 0.0, 1.0)
 
 
-def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> np.ndarray:
-    """Ray-trace one coin frame and return RGBA float data."""
-    alpha_tilt = -58.0
-    beta_tilt = 8.0
+def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Ray-trace one coin frame with silver metal, wide rim and convex N."""
+    phase = math.radians(angle_deg)
+    alpha_tilt = -55.0 + 10.0 * math.sin(phase * 1.1)
+    beta_tilt = 7.0 * math.sin(phase * 0.6 + 0.35)
     rotation = _rotation(alpha_tilt, beta_tilt, angle_deg)
     ys, xs = np.mgrid[1:-1:complex(size), -1:1:complex(size)]
     directions = np.stack(
@@ -120,9 +121,8 @@ def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> np.ndarray:
 
     t = np.full(directions.shape[0], np.inf)
     kind = np.zeros(directions.shape[0], dtype=np.int8)  # 1 side, 2 top, 3 bottom
-    side_mask = side_ok
-    t = np.where(side_mask, t_side, t)
-    kind = np.where(side_mask, 1, kind)
+    t = np.where(side_ok, t_side, t)
+    kind = np.where(side_ok, 1, kind)
     top_mask = top_ok & (t_top < t)
     t = np.where(top_mask, t_top, t)
     kind = np.where(top_mask, 2, kind)
@@ -140,26 +140,45 @@ def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> np.ndarray:
     normals[kind == 2] = np.asarray([0.0, 0.0, 1.0])
     normals[kind == 3] = np.asarray([0.0, 0.0, -1.0])
 
-    # The N is overlaid as crisp characters later, so the shading stays clean.
-    albedo = np.full(directions.shape[0], 0.46)
-    spec_strength = np.full(directions.shape[0], 1.05)
-    letter_top = np.zeros(directions.shape[0], dtype=float)
+    silver = 0.60
+    albedo = np.full(directions.shape[0], silver)
+    spec_strength = np.full(directions.shape[0], 1.0)
+    face_radius = RADIUS * 0.78
     top = kind == 2
     if np.any(top):
-        uv = np.stack([(px[top] / RADIUS + 1.0) * 0.5, (1.0 - py[top] / RADIUS) * 0.5], axis=-1)
+        radius = np.sqrt(px[top] ** 2 + py[top] ** 2)
+        radial = np.stack(
+            [px[top] / np.maximum(radius, 1e-6), py[top] / np.maximum(radius, 1e-6), np.zeros_like(radius)],
+            axis=-1,
+        )
+        # Wide polished rim (0.90..1.00) with a narrow groove at its inner edge.
+        rim = np.clip((radius - (RADIUS - 0.10)) / 0.10, 0.0, 1.0)
+        bevel = np.clip((radius - (RADIUS - 0.16)) / 0.06, 0.0, 1.0)
+        groove = np.exp(-((radius - face_radius) ** 2) / (2.0 * 0.018 ** 2))
+        albedo[top] = silver * (0.82 + 0.20 * rim) - 0.16 * groove
+        normals[top] = np.stack(
+            [normals[top][:, 0], normals[top][:, 1], normals[top][:, 2]], axis=-1
+        )
+        normals[top] = normals[top] * (1.0 - bevel[:, None]) + radial * (bevel[:, None] * 0.95)
+        spec_strength[top] = 0.95 + 0.45 * rim
+
+        # Convex N: a smooth dome with polished edges, same silver material.
+        uv = np.stack(
+            [(px[top] / RADIUS + 1.0) * 0.5, (1.0 - py[top] / RADIUS) * 0.5], axis=-1
+        )
         u_index = np.clip((uv[:, 0] * (mask.shape[1] - 1)).astype(int), 0, mask.shape[1] - 1)
         v_index = np.clip((uv[:, 1] * (mask.shape[0] - 1)).astype(int), 0, mask.shape[0] - 1)
         values = mask[v_index, u_index]
-        letter_top[top] = values
-        # Bevel near the top rim.
-        radius = np.sqrt(px[top] ** 2 + py[top] ** 2)
-        bevel = np.clip((radius - (RADIUS - 0.085)) / 0.085, 0.0, 1.0)
-        rim_ring = np.clip((radius - (RADIUS - 0.13)) / 0.13, 0.0, 1.0)
-        albedo[top] *= 1.0 - 0.34 * rim_ring
-        radial = np.stack([px[top] / np.maximum(radius, 1e-6), py[top] / np.maximum(radius, 1e-6), np.zeros_like(radius)], axis=-1)
-        normal_xy = normals[top]
-        normal_xy = normal_xy * (1.0 - bevel[:, None]) + radial * (bevel[:, None] * 0.9)
-        normals[top] = normal_xy
+        dome = np.clip(values * 1.35, 0.0, 1.0) ** 1.4
+        gy, gx = np.gradient(mask)
+        grad_x = gx[v_index, u_index]
+        grad_y = gy[v_index, u_index]
+        strength = 0.055
+        normals[top][:, 0] -= grad_x * strength
+        normals[top][:, 1] -= grad_y * strength
+        normals[top][:, 2] += dome * 0.10
+        albedo[top] += 0.16 * dome
+        spec_strength[top] += 0.25 * dome
 
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-6)
     world_normals = normals @ rotation.T
@@ -167,18 +186,23 @@ def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> np.ndarray:
     diffuse = np.clip(np.einsum("ij,j->i", world_normals, KEY), 0.0, 1.0)
     half = KEY[None, :] + view
     half /= np.maximum(np.linalg.norm(half, axis=1, keepdims=True), 1e-6)
-    specular = np.power(np.clip(np.einsum("ij,ij->i", world_normals, half), 0.0, 1.0), 46.0) * spec_strength * 0.62
+    specular = (
+        np.power(np.clip(np.einsum("ij,ij->i", world_normals, half), 0.0, 1.0), 52.0)
+        * spec_strength
+        * 0.75
+    )
     fresnel = np.power(1.0 - np.clip(np.einsum("ij,ij->i", world_normals, view), 0.0, 1.0), 3.0)
-    shade = 0.24 + 0.76 * diffuse + 0.14 * np.clip(np.einsum("ij,ij->i", world_normals, view), 0.0, 1.0)
-    color = albedo * shade + specular * 0.70 + fresnel * 0.18
-    color = np.clip(color, 0.0, 1.35)
-    color = np.power(color / 1.35, 0.92) * 1.35
+    shade = 0.26 + 0.74 * diffuse + 0.12 * np.clip(np.einsum("ij,ij->i", world_normals, view), 0.0, 1.0)
+    color = albedo * shade + specular + fresnel * 0.14
+    color = np.clip(color, 0.0, 1.25)
+    color = np.power(color / 1.25, 0.95) * 1.25
 
     out = np.zeros((directions.shape[0], 4), dtype=float)
-    out[:, 0] = color * 0.93
-    out[:, 1] = color * 0.97
-    out[:, 2] = color
+    out[:, 0] = color
+    out[:, 1] = color
+    out[:, 2] = color * 1.01
     out[:, 3] = hit.astype(float)
+    letter_top = np.zeros(directions.shape[0], dtype=float)
     return out.reshape(size, size, 4), letter_top.reshape(size, size)
 
 
@@ -224,19 +248,13 @@ def _frame_to_chars(rgba: np.ndarray, columns: int, rows: int, letter: np.ndarra
             if coverage[row, column] < 0.30:
                 chars.append(" ")
                 continue
-            if letter_values[row, column] > 0.50:
-                chars.append("█")
-                continue
             value = float(np.clip(values[row, column], 0.0, 1.0)) ** 0.85
             if columns <= 60:
-                letter = letter_values[row, column]
-                if letter > 0.5:
-                    chars.append("█")
-                elif value > 0.60:
+                if value > 0.62:
                     chars.append("▓")
-                elif value > 0.38:
+                elif value > 0.40:
                     chars.append("▒")
-                elif value > 0.20:
+                elif value > 0.22:
                     chars.append("░")
                 else:
                     chars.append("·")

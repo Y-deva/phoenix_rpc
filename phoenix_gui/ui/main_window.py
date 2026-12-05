@@ -29,7 +29,7 @@ from ..core.errors import humanize_error
 from ..core.formatting import format_int, format_percent
 from ..core.history import BalanceHistoryStore
 from ..core.market import MarketClient
-from ..core.security import SecretVault
+from ..core.security import SecretVault, set_capture_exclusion
 from ..core.sounds import SoundPlayer
 from ..core.sync import SyncStatus, build_sync_status, load_parser_progress
 from ..i18n import SOURCE_LANGUAGE, TranslationManager
@@ -235,11 +235,11 @@ class MainWindow(QMainWindow):
         height = self.backdrop.height()
         if width <= 0 or height <= 0:
             return
-        coin_width = int(width * 0.72)
-        coin_height = int(height * 0.86)
+        coin_width = int(width * 0.82)
+        coin_height = int(height * 0.96)
         self.ascii_coin.setGeometry(
-            max(0, width - coin_width - 34),
-            int(height * 0.11),
+            int((width - coin_width) * 0.55),
+            int(height * 0.04),
             coin_width,
             coin_height,
         )
@@ -856,6 +856,11 @@ class MainWindow(QMainWindow):
             self._maybe_start_daemon()
         elif key == "security/auto_lock_minutes":
             self._last_activity = time.monotonic()
+        elif key == "privacy/screenshot_protection":
+            self._apply_capture_protection()
+        elif key == "privacy/auto_hide" and not self.settings.privacy_auto_hide:
+            if not self.settings.get("privacy/hidden", False):
+                self.privacy.set_hidden(False)
 
     def _periodic_refresh(self) -> None:
         """Refresh the active page and reconnect if needed."""
@@ -954,6 +959,15 @@ class MainWindow(QMainWindow):
             return True
         return super().eventFilter(obj, event)
 
+    def _apply_capture_protection(self) -> None:
+        """Enable Electrum-style OS screenshot blackout for this window."""
+        if not self.settings.screenshot_protection:
+            return
+        try:
+            set_capture_exclusion(int(self.winId()))
+        except RuntimeError:  # window handle not available yet
+            QTimer.singleShot(250, self._apply_capture_protection)
+
     def _shield_from_screenshot(self) -> None:
         """Mask sensitive data without hiding or blurring the window."""
         if not self.settings.screenshot_protection:
@@ -988,6 +1002,23 @@ class MainWindow(QMainWindow):
         if time.monotonic() - self._last_activity >= minutes * 60:
             self.lock_wallet()
 
+    def _clear_sensitive_clipboard(self) -> None:
+        """Remove wallet data that could leak through the clipboard on lock."""
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            return
+        mime = clipboard.mimeData()
+        if mime is None:
+            return
+        if mime.hasImage() or mime.hasUrls():
+            clipboard.clear()
+            return
+        if mime.hasText():
+            text = mime.text().strip()
+            compact = "".join(text.split())
+            if len(compact) >= 24 and all(ch.isalnum() for ch in compact):
+                clipboard.clear()
+
     def lock_wallet(self) -> None:
         """Wipe the vault key and show the unlock screen."""
         if not self.settings.vault_configured:
@@ -998,6 +1029,7 @@ class MainWindow(QMainWindow):
             self.navigate("settings")
             return
         self.settings.lock_vault()
+        self._clear_sensitive_clipboard()
         self.show_lock_screen()
         self.toast.info("Кошелёк заблокирован", title="Приватность")
 
@@ -1100,6 +1132,7 @@ class MainWindow(QMainWindow):
         application = QApplication.instance()
         if application is not None:
             application.removeEventFilter(self)
+        self._clear_sensitive_clipboard()
         self.settings.lock_vault()
         event.accept()
         QApplication.instance().quit()
@@ -1107,6 +1140,7 @@ class MainWindow(QMainWindow):
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         """Create the tray icon after the window is ready."""
         super().showEvent(event)
+        self._apply_capture_protection()
         if not hasattr(self, "tray"):
             self._setup_tray()
         if not self._intro_played:

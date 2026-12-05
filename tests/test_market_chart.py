@@ -1,78 +1,75 @@
-"""Tests for the expandable market chart dialog."""
+"""Tests for the in-widget advanced market chart."""
 
 from __future__ import annotations
-
-from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
 from phoenix_gui.core.indicators import LABELS
-from phoenix_gui.core.market import MarketPoint, MarketSeries
-from phoenix_gui.ui.dialogs.market_chart import MarketChartDialog
+from phoenix_gui.ui.widgets.chart import ChartPanel
 from phoenix_gui.ui.widgets.theme import PHOENIX
 
 
-def _series(days: int = 120) -> MarketSeries:
-    start = date(2026, 8, 1)
-    points = []
-    for index in range(days):
-        day = start + timedelta(days=index)
-        price = 0.02 + 0.003 * ((index % 17) / 17.0)
-        points.append(MarketPoint(day=day, price=price, volume=5.0 + index % 7, market_cap=0.0))
-    return MarketSeries(
-        points=tuple(points),
-        fetched_at=datetime(2026, 12, 5, tzinfo=timezone.utc),
-        source="test",
-        stale=False,
-        error="",
-    )
+def _panel(qtbot) -> ChartPanel:
+    panel = ChartPanel("Курс NovaCoin", "тест", translations=None)
+    panel.set_tokens(dict(PHOENIX.tokens))
+    panel.enable_market_advanced()
+    panel.resize(960, 520)
+    qtbot.addWidget(panel)
+    return panel
 
 
-@pytest.fixture()
-def dialog(qtbot):
-    widget = MarketChartDialog(_series(), dict(PHOENIX.tokens))
-    qtbot.addWidget(widget)
-    return widget
+def _plot(panel: ChartPanel) -> None:
+    labels = [f"{day:02d}.12" for day in range(1, 31)]
+    prices = [0.02 + 0.001 * (index % 9) for index in range(30)]
+    volumes = [4.0 + index % 5 for index in range(30)]
+    panel.plot_market(labels, prices, volumes)
 
 
-def test_dialog_builds_all_indicators(dialog) -> None:
-    assert set(dialog.indicator_boxes) == set(LABELS)
+def test_panel_builds_all_metric_buttons(qtbot) -> None:
+    panel = _panel(qtbot)
+    assert set(panel._metric_buttons) == set(LABELS)
 
 
-def test_dialog_has_toolbar_controls(dialog) -> None:
-    assert dialog.range_combo.count() >= 4
-    assert dialog.percent_box.isChecked() is False
-    assert dialog.volume_box.isChecked() is True
+def test_toolbar_controls_hidden_until_expanded(qtbot) -> None:
+    panel = _panel(qtbot)
+    assert panel.controls.isVisibleTo(panel) is False
+    panel.set_expanded(True)
+    assert panel.controls.isHidden() is False
 
 
-def test_percent_mode_redraws(dialog, qtbot) -> None:
-    dialog.show()
-    qtbot.wait(50)
-    dialog.percent_box.setChecked(True)
-    qtbot.wait(50)
-    assert dialog.percent_box.isChecked()
-    assert dialog._percent is True
+def test_default_metrics_fit_limit(qtbot) -> None:
+    panel = _panel(qtbot)
+    assert panel._metrics == ["MA", "EMA"]
 
 
-def test_range_switch_redraws(dialog, qtbot) -> None:
-    dialog.show()
-    dialog.range_combo.setCurrentIndex(0)
-    qtbot.wait(50)
-    assert dialog.range_combo.currentIndex() == 0
+def test_metrics_are_capped_at_five(qtbot) -> None:
+    panel = _panel(qtbot)
+    for index, name in enumerate(("BOLL", "SAR", "RSI", "MACD", "KDJ")):
+        panel._metric_buttons[name].setChecked(True)
+    assert len(panel._metrics) <= 5
+    assert panel.metric_counter.text().endswith("/5")
+    assert sum(button.isChecked() for button in panel._metric_buttons.values()) <= 5
 
 
-def test_indicator_toggle_redraws(dialog, qtbot) -> None:
-    dialog.show()
-    checkbox = dialog.indicator_boxes["RSI"]
-    checkbox.setChecked(True)
-    qtbot.wait(50)
-    assert checkbox.isChecked()
+def test_percent_mode_redraws(qtbot) -> None:
+    panel = _panel(qtbot)
+    _plot(panel)
+    panel.set_expanded(True)
+    panel.percent_box.setChecked(True)
+    assert panel._percent is True
 
 
-def test_masked_dialog_does_not_crash(qtbot) -> None:
-    widget = MarketChartDialog(_series(), dict(PHOENIX.tokens), mask_numbers=True)
-    qtbot.addWidget(widget)
-    widget.show()
-    qtbot.wait(50)
-    assert widget.isVisible()
-    widget.close()
+def test_range_switch_redraws(qtbot) -> None:
+    panel = _panel(qtbot)
+    _plot(panel)
+    panel.range_combo.setCurrentIndex(0)
+    assert panel.range_combo.currentIndex() == 0
+
+
+def test_plot_market_survives_indicators(qtbot) -> None:
+    panel = _panel(qtbot)
+    panel.percent_box.setChecked(True)
+    panel._metric_buttons["RSI"].setChecked(True)
+    panel._metric_buttons["MACD"].setChecked(True)
+    _plot(panel)
+    assert panel.canvas.axes.has_data()

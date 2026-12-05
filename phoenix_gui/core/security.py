@@ -516,16 +516,13 @@ def assess_transaction(
     return TransactionRisk(level=level, reasons=tuple(reasons))
 
 
+WDA_NONE = 0x00000000
+WDA_MONITOR = 0x00000001
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
 
 
-def set_capture_exclusion(handle: int) -> bool:
-    """Ask Windows to hide the window from screen capture APIs.
-
-    Returns ``False`` on non-Windows systems, old Windows builds or when the
-    call is denied by the desktop compositor.  The caller must then fall back
-    to the in-app privacy shield (blur/hide sensitive widgets).
-    """
+def _set_display_affinity(handle: int, affinity: int) -> bool:
+    """Small ctypes wrapper around ``SetWindowDisplayAffinity``."""
     if os.name != "nt" or not handle:
         return False
     try:
@@ -537,7 +534,32 @@ def set_capture_exclusion(handle: int) -> bool:
             ctypes.c_uint,
         ]
         user32.SetWindowDisplayAffinity.restype = ctypes.c_bool
-        return bool(user32.SetWindowDisplayAffinity(ctypes.c_void_p(handle), WDA_EXCLUDEFROMCAPTURE))
+        return bool(user32.SetWindowDisplayAffinity(ctypes.c_void_p(int(handle)), affinity))
     except Exception:  # pragma: no cover - depends on the Windows build
         return False
+
+
+def set_capture_exclusion(handle: int) -> bool:
+    """Hide the window contents from screen capture (Electrum-style).
+
+    Electrum's Windows screenshot protection uses ``WDA_MONITOR``: capture
+    tools see the window as an opaque black rectangle while the live window
+    stays fully interactive.  Windows 10 2004+ ``WDA_EXCLUDEFROMCAPTURE``
+    removes the window from the capture entirely; we prefer ``WDA_MONITOR``
+    because it makes the protection visible and works on older builds.
+
+    Returns ``False`` on non-Windows systems or when the call is denied, so
+    the caller can fall back to the in-app privacy shield.
+    """
+    return _set_display_affinity(handle, WDA_MONITOR)
+
+
+def clear_capture_exclusion(handle: int) -> bool:
+    """Remove an earlier screenshot-protection affinity."""
+    return _set_display_affinity(handle, WDA_NONE)
+
+
+def set_capture_affinity(handle: int, mode: int) -> bool:
+    """Set a caller-chosen display affinity (``WDA_*`` constant)."""
+    return _set_display_affinity(handle, mode)
 

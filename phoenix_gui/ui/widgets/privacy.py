@@ -105,6 +105,7 @@ class PrivacyManager(QObject):
         self._blocks: dict[int, tuple[QWidget, MaskBlock]] = {}
         self._providers: dict[int, QWidget] = {}
         self._root: QWidget | None = None
+        self._exempt: list[QWidget] = []
         self._shield_timer = QTimer(self)
         self._shield_timer.setSingleShot(True)
         self._shield_timer.timeout.connect(self._clear_shield)
@@ -182,6 +183,14 @@ class PrivacyManager(QObject):
         self._providers[id(widget)] = widget
         self._apply_all()
 
+    def exclude(self, *widgets: QWidget) -> None:
+        """Keep public widgets (market price, network stats) always visible."""
+        for widget in widgets:
+            if widget is not None and widget not in self._exempt:
+                self._exempt.append(widget)
+        self.refresh_targets()
+        self._apply_all()
+
     def install_root(self, root: QWidget) -> None:
         """Remember the window to scan for sensitive labels."""
         self._root = root
@@ -230,6 +239,12 @@ class PrivacyManager(QObject):
     def _skip(self, widget: QWidget) -> bool:
         if widget.objectName() in _SKIP_OBJECTS:
             return True
+        for exempt in self._exempt:
+            try:
+                if widget is exempt or exempt.isAncestorOf(widget):
+                    return True
+            except RuntimeError:
+                continue
         parent = widget.parentWidget()
         while parent is not None:
             if parent.objectName() in ("Sidebar", "StatusBar", "LockOverlay"):
@@ -290,6 +305,9 @@ class PrivacyManager(QObject):
         self._prune_dead()
         for key, (widget, block) in list(self._blocks.items()):
             try:
+                if self._skip(widget):
+                    block.setVisible(False)
+                    continue
                 block.setVisible(self.effective)
                 if self.effective:
                     block.raise_()

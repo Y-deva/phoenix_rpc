@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
-
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QHBoxLayout,
@@ -34,7 +32,6 @@ from ...rpc.models import (
     Utxo,
 )
 from ...rpc.service import balance_summary, derive_addresses
-from ..widgets.ascii_coin import AsciiCoin
 from ..widgets.card import Card, EmptyState, KeyValueRow, Pill, StatCard, action_button
 from ..widgets.chart import ChartPanel, Sparkline
 from ..widgets.fields import IconButton
@@ -42,7 +39,6 @@ from ..widgets.rows import TransactionRow
 from .base import ScrollPage
 
 HISTORY_DAYS = 30
-COIN_ASSET = Path(__file__).resolve().parents[2] / "assets" / "coin3d_small.txt"
 
 
 class OverviewPage(ScrollPage):
@@ -73,17 +69,21 @@ class OverviewPage(ScrollPage):
     # ------------------------------------------------------------------
     def _build_ui(self) -> None:
         """Create the dense dashboard grid."""
-        self.body.addLayout(self._build_metrics())
+        self.metrics_row = QWidget(self)
+        self.metrics_row.setLayout(self._build_metrics())
+        self.body.addWidget(self.metrics_row)
 
-        top = QHBoxLayout()
+        self.top_row = QWidget(self)
+        top = QHBoxLayout(self.top_row)
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(14)
+        self.network_card = self._build_network()
         top.addWidget(self._build_hero(), 3)
-        top.addWidget(self._build_coin_card(), 0)
-        top.addWidget(self._build_network(), 2)
-        self.body.addLayout(top)
+        top.addWidget(self.network_card, 2)
+        self.body.addWidget(self.top_row)
 
-        charts = QHBoxLayout()
+        self.charts_row = QWidget(self)
+        charts = QHBoxLayout(self.charts_row)
         charts.setContentsMargins(0, 0, 0, 0)
         charts.setSpacing(14)
         self.history_chart = ChartPanel(
@@ -97,12 +97,14 @@ class OverviewPage(ScrollPage):
             translations=self.context.translations,
         )
         self.market_chart.set_expandable(True)
-        self.market_chart.expandRequested.connect(self._open_market_chart)
+        self.market_chart.enable_market_advanced()
+        self.market_chart.expandRequested.connect(self._toggle_market_expanded)
         charts.addWidget(self.history_chart, 3)
         charts.addWidget(self.market_chart, 2)
-        self.body.addLayout(charts)
+        self.body.addWidget(self.charts_row)
 
-        lower = QHBoxLayout()
+        self.lower_row = QWidget(self)
+        lower = QHBoxLayout(self.lower_row)
         lower.setContentsMargins(0, 0, 0, 0)
         lower.setSpacing(14)
         self.activity_chart = ChartPanel(
@@ -117,10 +119,11 @@ class OverviewPage(ScrollPage):
         )
         lower.addWidget(self.activity_chart, 2)
         lower.addWidget(self.distribution_chart, 1)
-        self.body.addLayout(lower)
+        self.body.addWidget(self.lower_row)
 
         self.recent_card = self._build_recent()
         self.body.addWidget(self.recent_card)
+        self._market_expanded = False
         self.protect(
             self.balance_label,
             self.hero_caption,
@@ -134,36 +137,13 @@ class OverviewPage(ScrollPage):
             self.utxo_card.value_label,
             self.utxo_card.caption_label,
             self.history_chart.canvas,
-            self.market_chart.canvas,
             self.activity_chart.canvas,
             self.distribution_chart.canvas,
         )
         if self.context.privacy is not None:
+            self.context.privacy.exclude(self.market_chart, self.network_card)
             self.context.privacy.changed.connect(self._on_privacy_changed)
             self._sync_privacy_button()
-
-    def _build_coin_card(self) -> Card:
-        """Show the rotating 3D coin as a compact dashboard card."""
-        card = Card(padding=12, spacing=4)
-        card.setFixedWidth(196)
-        title = QLabel("Монета NovaCoin")
-        title.setObjectName("CardTitle")
-        hint = QLabel("3D-рендер · 48 углов")
-        hint.setObjectName("HintText")
-        card.add(title)
-        card.add(hint)
-        self.coin_card = card
-        self.coin_view = AsciiCoin(
-            self.context.settings,
-            self.tokens,
-            self.context.themes.mono_family,
-            asset_path=COIN_ASSET,
-            alpha=220,
-            parent=card,
-        )
-        self.coin_view.setMinimumHeight(168)
-        card.add(self.coin_view, 1)
-        return card
 
     def _build_hero(self) -> Card:
         """Build the primary balance card."""
@@ -567,21 +547,34 @@ class OverviewPage(ScrollPage):
         state = "кэш" if series.stale else series.source
         self.market_chart.set_subtitle(f"Цена и объём, USD · {state} · {stamp}")
 
-    def _open_market_chart(self) -> None:
-        """Open the advanced market chart with indicators and panning."""
+    def _toggle_market_expanded(self) -> None:
+        """Expand the chart inside the page instead of opening a dialog."""
         if self._market_series is None or not self._market_series.has_data:
             return
-        from ..dialogs.market_chart import MarketChartDialog
-
-        privacy = self.context.privacy
-        dialog = MarketChartDialog(
-            self._market_series,
-            self.tokens,
-            translations=self.context.translations,
-            parent=self.window(),
-            mask_numbers=bool(privacy is not None and privacy.effective),
-        )
-        dialog.exec()
+        expanded = not self._market_expanded
+        self._market_expanded = expanded
+        for widget in (
+            self.metrics_row,
+            self.top_row,
+            self.lower_row,
+            self.recent_card,
+        ):
+            widget.setVisible(not expanded)
+        self.history_chart.setVisible(not expanded)
+        self.market_chart.set_expanded(expanded)
+        if expanded:
+            self.market_chart.setMinimumHeight(560)
+            self.market_chart.setMaximumHeight(620)
+            self.market_chart.canvas.setFixedHeight(380)
+            self.market_chart.set_subtitle(
+                "Цена и объём · расширенный режим · метрики накладываются на график"
+            )
+        else:
+            self.market_chart.setMinimumHeight(0)
+            self.market_chart.setMaximumHeight(16777215)
+            self.market_chart.canvas.setMinimumHeight(190)
+            self.market_chart.canvas.setMaximumHeight(16777215)
+            self._render_market()
 
     def _on_market_error(self, error: BaseException) -> None:
         """Fall back to the cached market snapshot on network errors."""

@@ -148,3 +148,61 @@ def test_integrity_check_reports_healthy_stores(window):
     page._check_integrity()
     assert "история: OK" in page.integrity_status.text()
     assert "секреты:" in page.integrity_status.text()
+
+
+def test_public_market_data_stays_visible_when_private(window):
+    window.navigate("overview")
+    page = window.current_page
+    window.privacy.set_hidden(True)
+    assert window.privacy.hidden is True
+    assert page.market_chart._private is False
+    assert page.network_card.isVisible() is True
+    window.privacy.set_hidden(False)
+
+
+def test_overview_chart_expands_in_place(window):
+    window.navigate("overview")
+    page = window.current_page
+    from datetime import date, datetime, timezone
+
+    from phoenix_gui.core.market import MarketPoint, MarketSeries
+
+    points = tuple(
+        MarketPoint(day=date(2026, 11, 1), price=0.02 + index * 0.0001, volume=3.0)
+        for index in range(30)
+    )
+    page._market_series = MarketSeries(
+        points=points,
+        fetched_at=datetime.now(tz=timezone.utc),
+        source="test",
+        stale=False,
+        error="",
+    )
+    assert page.market_chart.controls.isHidden() is True
+    page._toggle_market_expanded()
+    assert page.market_chart.controls.isHidden() is False
+    assert page.market_chart._expanded is True
+    assert page.metrics_row.isHidden() is True
+    page._toggle_market_expanded()
+    assert page.market_chart.controls.isHidden() is True
+    assert page.metrics_row.isHidden() is False
+
+
+def test_lock_wipes_sensitive_clipboard(window):
+    clipboard = QApplication.clipboard()
+    clipboard.setText("2N" + "a" * 40)
+    window.settings.create_vault(PASSWORD)
+    window.lock_wallet()
+    assert clipboard.text() == ""
+    window._unlock_wallet(PASSWORD)
+
+
+def test_capture_protection_is_applied(window, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "phoenix_gui.ui.main_window.set_capture_exclusion",
+        lambda handle: calls.append(handle) or True,
+    )
+    window.settings.screenshot_protection = True
+    window._apply_capture_protection()
+    assert calls
