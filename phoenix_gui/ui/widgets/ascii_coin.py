@@ -1,9 +1,10 @@
 """Low-cost ASCII animation of the NovaCoin coin.
 
 The widget paints pre-rendered text frames through QPainter and does no
-computation per frame.  It repaints at roughly six frames per second, stops
-when hidden, when animations are disabled or when the ASCII backdrop is
-switched off in Settings.
+computation per frame.  Layout (font, glyph advance, scale) is cached and only
+invalidated on resize or theme change, so each tick is a handful of drawText
+calls.  The timer stops when the widget is hidden, when animations are disabled
+or when the coin is switched off in Settings.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from PyQt6.QtWidgets import QWidget
 
 from phoenix_gui.core.ascii_art import build_frames, load_coin_frames
 
-FRAME_INTERVAL_MS = 150
+FRAME_INTERVAL_MS = 90
 MAX_FONT_PX = 20
 MIN_FONT_PX = 5
 
@@ -43,6 +44,8 @@ class AsciiCoin(QWidget):
         self._alpha = max(0, min(255, int(alpha)))
         self._frames = load_coin_frames(asset_path) or build_frames()
         self._index = 0
+        self._layout_key: tuple | None = None
+        self._layout: tuple | None = None
         self._timer = QTimer(self)
         self._timer.setInterval(FRAME_INTERVAL_MS)
         self._timer.timeout.connect(self._advance)
@@ -53,11 +56,13 @@ class AsciiCoin(QWidget):
     def set_tokens(self, tokens: dict[str, str]) -> None:
         """Recolour the glyphs from the active theme tokens."""
         self._tokens = dict(tokens or {})
+        self._layout_key = None
         self.update()
 
     def set_mono_family(self, family: str) -> None:
         """Update the monospace family after a theme/font change."""
         self._mono_family = str(family or "")
+        self._layout_key = None
         self.update()
 
     @property
@@ -97,6 +102,10 @@ class AsciiCoin(QWidget):
         self._index = (self._index + 1) % len(self._frames)
         self.update()
 
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self._layout_key = None
+        super().resizeEvent(event)
+
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
         if self._enabled() and bool(self._settings.get("appearance/animations", True)):
@@ -113,8 +122,24 @@ class AsciiCoin(QWidget):
         color.setAlpha(self._alpha)
         return color
 
-    def _layout_font(self, rows: int, columns: int) -> tuple[QFont, int, int]:
-        """Return a fixed-size monospace font plus glyph advance and line height."""
+    def _layout_for(self, width: int, height: int) -> tuple | None:
+        """Return cached (font, baseline, line_height, scale, ox, oy, rows)."""
+        frame = self._frames[self._index]
+        rows = len(frame)
+        columns = max((len(line) for line in frame), default=0)
+        if not rows or not columns:
+            return None
+        key = (
+            width,
+            height,
+            self._mono_family,
+            self._alpha,
+            self._tokens.get("muted"),
+            rows,
+            columns,
+        )
+        if key == self._layout_key:
+            return self._layout
         family = self._mono_family or "Consolas"
         size = 18
         font = QFont(family)
@@ -122,37 +147,45 @@ class AsciiCoin(QWidget):
         font.setPixelSize(size)
         metrics = QFontMetrics(font)
         advance = max(1, metrics.horizontalAdvance("█"))
-        return font, advance, max(size + 3, metrics.height())
+        line_height = max(size + 3, metrics.height())
+        text_width = advance * columns
+        text_height = line_height * rows
+        scale = min(width / text_width, height / text_height) if text_width and text_height else 0.0
+        if scale <= 0:
+            return None
+        origin_x = (width - text_width * scale) / 2.0
+        origin_y = (height - text_height * scale) / 2.0
+        self._layout_key = key
+        self._layout = (
+            font,
+            metrics.ascent(),
+            line_height,
+            scale,
+            origin_x,
+            origin_y,
+            self._color(),
+        )
+        return self._layout
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API
         if not self._frames or not self.isVisible():
             return
+        layout = self._layout_for(self.width(), self.height())
+        if layout is None:
+            return
+        font, baseline, line_height, scale, origin_x, origin_y, color = layout
         frame = self._frames[self._index]
-        rows = len(frame)
-        columns = len(frame[0]) if rows else 0
-        if not rows or not columns:
-            return
-        font, advance, line_height = self._layout_font(rows, columns)
-        text_width = advance * columns
-        text_height = line_height * rows
-        scale = min(self.width() / text_width, self.height() / text_height)
-        if scale <= 0:
-            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        painter.translate(
-            (self.width() - text_width * scale) / 2.0,
-            (self.height() - text_height * scale) / 2.0,
-        )
+        painter.translate(origin_x, origin_y)
         painter.scale(scale, scale)
         painter.setFont(font)
-        painter.setPen(self._color())
-        metrics = QFontMetrics(font)
-        baseline = metrics.ascent()
+        painter.setPen(color)
         for row, text in enumerate(frame):
+            if not text.strip():
+                continue
             painter.drawText(
-                QRectF(0, baseline + row * line_height - metrics.ascent(), text_width, line_height),
+                QRectF(0, row * line_height, self.width() / scale, line_height),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 text,
             )

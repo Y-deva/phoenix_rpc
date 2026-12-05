@@ -31,11 +31,16 @@ CAMERA_Z = 3.4
 TAN_HALF = 0.34                # coin fills most of the square canvas
 # Rim / relief heights (world units).  The field is 0, the rim plateau and the
 # N both stand clearly above it so the three levels read as one embossed coin.
-H_RIM = 0.70
-H_N = 0.55
+H_RIM = 0.90
+H_N = 0.70
 RIM_INNER = 0.86
-KEY = np.asarray([0.60, 0.45, 0.65], dtype=float)
+# Side light from the upper right, slightly above the coin plane.  A grazing
+# key makes the terminator cross the domed face, so only ~60% of the metal is
+# visible and the rest falls into shadow.
+KEY = np.asarray([0.82, 0.38, 0.34], dtype=float)
 KEY /= np.linalg.norm(KEY)
+DOME = 0.28                    # shallow convex face -> readable terminator
+VISIBLE_PERCENT = 60.0         # at most this share of the coin is lit
 
 
 def _n_mask(size: int = 640) -> np.ndarray:
@@ -96,7 +101,7 @@ def _face_field(mask: np.ndarray, grid: int) -> tuple[np.ndarray, np.ndarray, np
     # Flat field with a gentle convex dome: the field height stays near 0 while
     # the dome gives the face a slight curvature so a fixed side light carves a
     # terminator — about 60% of the coin is lit, the rest falls to shadow.
-    dome = 0.08 * np.maximum(1.0 - (radius / RADIUS) ** 2, 0.0)
+    dome = DOME * np.maximum(1.0 - (radius / RADIUS) ** 2, 0.0)
     height = np.where(radius <= RADIUS, dome + rim + n_height, 0.0)
 
     gy, gx = np.gradient(height)
@@ -219,7 +224,14 @@ def _render_frame(
     ndotv = np.clip(np.einsum("ij,j->i", world_normals, view), 0.0, 1.0)
     specular = np.power(ndoth, 90.0) * 1.9
     fresnel = np.power(1.0 - ndotv, 4.0) * 0.55
-    color = np.clip(ndotl * 0.45 + specular + fresnel, 0.0, 1.0)
+    # Adaptive terminator: pick the iso-luminance contour that leaves exactly
+    # VISIBLE_PERCENT of the coin lit, so the metal never reads brighter than
+    # the requested share and the rest stays in deep shadow.
+    lit_threshold = 0.0
+    if np.any(hit):
+        lit_threshold = float(np.percentile(ndotl[hit], 100.0 - VISIBLE_PERCENT))
+    lit = np.clip((ndotl - lit_threshold) / 0.05, 0.0, 1.0)
+    color = np.clip(ndotl * 0.45 + specular + fresnel, 0.0, 1.0) * lit
 
     out = np.zeros((directions.shape[0], 4), dtype=float)
     out[:, 0] = color
