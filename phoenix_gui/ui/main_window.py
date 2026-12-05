@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any
 
 from PyQt6.QtCore import QEvent, QRect, QSize, QTimer, Qt, pyqtSignal
@@ -215,35 +216,13 @@ class MainWindow(QMainWindow):
         self.backdrop = QWidget(self)
         self.backdrop.setObjectName("RootBackdrop")
         self.setCentralWidget(self.backdrop)
-        self.ascii_coin = AsciiCoin(
-            self.settings,
-            self.themes.tokens,
-            self.themes.mono_family,
-            parent=self.backdrop,
-        )
-        self.ascii_coin.lower()
         self.toast = ToastManager(
             self.backdrop,
             animations=bool(self.settings.animations),
         )
 
     def _place_ascii_coin(self) -> None:
-        """Keep the ASCII backdrop in the free area behind the page cards."""
-        if not hasattr(self, "ascii_coin"):
-            return
-        width = self.backdrop.width()
-        height = self.backdrop.height()
-        if width <= 0 or height <= 0:
-            return
-        coin_width = int(width * 0.82)
-        coin_height = int(height * 0.96)
-        self.ascii_coin.setGeometry(
-            int((width - coin_width) * 0.55),
-            int(height * 0.04),
-            coin_width,
-            coin_height,
-        )
-        self.ascii_coin.lower()
+        """The coin lives in the sidebar; no extra placement is required."""
 
     def _build_shell(self) -> None:
         """Create sidebar, header, page stack and footer."""
@@ -299,6 +278,17 @@ class MainWindow(QMainWindow):
         layout.addSpacing(10)
         self._add_nav_section(layout, "ИНСТРУМЕНТЫ", NAV_META[5:])
         layout.addStretch(1)
+        self.ascii_coin = AsciiCoin(
+            self.settings,
+            self.themes.tokens,
+            self.themes.mono_family,
+            asset_path=Path(__file__).resolve().parents[1] / "assets" / "coin3d_sidebar.txt",
+            parent=sidebar,
+        )
+        self.ascii_coin.setFixedSize(212, 200)
+        self.ascii_coin.setToolTip("NovaCoin")
+        layout.addWidget(self.ascii_coin, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addSpacing(6)
 
         self.daemon_pill = Pill("Демон не запущен", "neutral")
         self.daemon_pill.setToolTip("Состояние процесса novacoind")

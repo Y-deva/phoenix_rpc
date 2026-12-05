@@ -28,7 +28,7 @@ class AsciiCoin(QWidget):
         tokens: dict[str, str] | None = None,
         mono_family: str = "",
         asset_path=None,
-        alpha: int = 26,
+        alpha: int = 150,
         parent=None,
     ) -> None:
         """Create the backdrop; *settings* drives visibility and animation."""

@@ -1,8 +1,8 @@
 """Render the pre-baked 3D NovaCoin coin as character frames.
 
-The renderer is an offline tool: a tiny numpy ray tracer draws a shaded
-silver cylinder with an engraved "N", the result is supersampled, sharpened
-and finally converted to a luminance ramp of block characters.  The GUI only
+The renderer is an offline tool: a tiny numpy ray tracer draws a thin
+polished silver cylinder with a convex "N", then quantizes the luminance into
+hard block-character bands without anti-aliasing or smoothing.  The GUI only
 loads the generated text asset, so the animation costs almost no CPU.
 
 Usage:
@@ -25,7 +25,7 @@ RAMP = " .·:-=+*#%@"
 # Ramp tuned for a metallic look: sparse highlights, dense mid-tones.
 COIN_RAMP = " .·░▒▓█"
 RADIUS = 1.0
-HALF_THICKNESS = 0.085
+HALF_THICKNESS = 0.0425
 CAMERA_Z = 3.2
 TAN_HALF = 0.42
 KEY = np.asarray([0.55, 0.62, 0.56], dtype=float)
@@ -77,8 +77,8 @@ def _n_mask(size: int = 640) -> np.ndarray:
             font = ImageFont.load_default()
     draw.text((size / 2, size * 0.52), "N", font=font, fill=255, anchor="mm")
     mask = np.asarray(image, dtype=float) / 255.0
-    mask = np.asarray(Image.fromarray((mask * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(1.2)))
-    return np.clip(mask.astype(float) / 255.0, 0.0, 1.0)
+    # Hard edges: no blur, because the character conversion must stay crisp.
+    return (mask >= 0.5).astype(float)
 
 
 def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -168,17 +168,23 @@ def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> tuple[np.nda
         )
         u_index = np.clip((uv[:, 0] * (mask.shape[1] - 1)).astype(int), 0, mask.shape[1] - 1)
         v_index = np.clip((uv[:, 1] * (mask.shape[0] - 1)).astype(int), 0, mask.shape[0] - 1)
-        values = mask[v_index, u_index]
-        dome = np.clip(values * 1.35, 0.0, 1.0) ** 1.4
-        gy, gx = np.gradient(mask)
-        grad_x = gx[v_index, u_index]
-        grad_y = gy[v_index, u_index]
-        strength = 0.055
-        normals[top][:, 0] -= grad_x * strength
-        normals[top][:, 1] -= grad_y * strength
-        normals[top][:, 2] += dome * 0.10
-        albedo[top] += 0.16 * dome
-        spec_strength[top] += 0.25 * dome
+        # Height field: steep bevel near the N edge, flat plateau inside.
+        height = np.asarray(
+            Image.fromarray((mask * 255).astype(np.uint8), mode="L").filter(
+                ImageFilter.GaussianBlur(6.0)
+            ),
+            dtype=float,
+        ) / 255.0
+        inside = mask[v_index, u_index] >= 0.5
+        height_values = height[v_index, u_index]
+        gy, gx = np.gradient(height)
+        bevel_x = gx[v_index, u_index]
+        bevel_y = gy[v_index, u_index]
+        normals[top][:, 0] -= np.where(inside, bevel_x * 3.4, 0.0)
+        normals[top][:, 1] -= np.where(inside, bevel_y * 3.4, 0.0)
+        normals[top][:, 2] += np.where(inside, height_values * 0.95, 0.0)
+        albedo[top] += np.where(inside, 0.30 * height_values, 0.0)
+        spec_strength[top] += np.where(inside, 0.90 * height_values, 0.0)
 
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-6)
     world_normals = normals @ rotation.T
@@ -187,22 +193,24 @@ def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> tuple[np.nda
     half = KEY[None, :] + view
     half /= np.maximum(np.linalg.norm(half, axis=1, keepdims=True), 1e-6)
     specular = (
-        np.power(np.clip(np.einsum("ij,ij->i", world_normals, half), 0.0, 1.0), 52.0)
+        np.power(np.clip(np.einsum("ij,ij->i", world_normals, half), 0.0, 1.0), 140.0)
         * spec_strength
-        * 0.75
+        * 1.55
     )
     fresnel = np.power(1.0 - np.clip(np.einsum("ij,ij->i", world_normals, view), 0.0, 1.0), 3.0)
-    shade = 0.26 + 0.74 * diffuse + 0.12 * np.clip(np.einsum("ij,ij->i", world_normals, view), 0.0, 1.0)
-    color = albedo * shade + specular + fresnel * 0.14
+    shade = 0.10 + 0.62 * diffuse + 0.10 * np.clip(np.einsum("ij,ij->i", world_normals, view), 0.0, 1.0)
+    color = albedo * shade + specular + fresnel * 0.34
     color = np.clip(color, 0.0, 1.25)
     color = np.power(color / 1.25, 0.95) * 1.25
 
     out = np.zeros((directions.shape[0], 4), dtype=float)
     out[:, 0] = color
     out[:, 1] = color
-    out[:, 2] = color * 1.01
+    out[:, 2] = color
     out[:, 3] = hit.astype(float)
     letter_top = np.zeros(directions.shape[0], dtype=float)
+    if np.any(top):
+        letter_top[top] = mask[v_index, u_index]
     return out.reshape(size, size, 4), letter_top.reshape(size, size)
 
 
@@ -225,42 +233,58 @@ def _frame_to_chars(rgba: np.ndarray, columns: int, rows: int, letter: np.ndarra
         crop[:, :, 0] * 0.299 + crop[:, :, 1] * 0.587 + crop[:, :, 2] * 0.114
     ) * crop[:, :, 3]
     image = Image.fromarray(np.clip(luminance * 255.0, 0, 255).astype(np.uint8), mode="L")
-    image = image.resize((columns, rows), Image.Resampling.LANCZOS)
-    image = Image.fromarray(np.asarray(ImageOps.autocontrast(image), dtype=np.uint8))
-    image = image.filter(ImageFilter.UnsharpMask(radius=1.0, percent=90, threshold=3))
-    image = image.filter(ImageFilter.GaussianBlur(0.45))
+    image = image.resize((columns, rows), Image.Resampling.BOX)
     coverage_image = Image.fromarray((crop[:, :, 3] * 255.0).astype(np.uint8), mode="L").resize(
         (columns, rows), Image.Resampling.BOX
     )
     values = np.asarray(image, dtype=float) / 255.0
     coverage = np.asarray(coverage_image, dtype=float) / 255.0
     letter_values = np.zeros((rows, columns), dtype=float)
+    height_values_cells = np.zeros((rows, columns), dtype=float)
     if letter is not None:
         letter_crop = letter[top:bottom, left:right]
         letter_image = Image.fromarray((letter_crop * 255.0).astype(np.uint8), mode="L").resize(
             (columns, rows), Image.Resampling.BOX
         )
         letter_values = np.asarray(letter_image, dtype=float) / 255.0
+        height_image = Image.fromarray(
+            (np.clip(letter_crop, 0.0, 1.0) * 255.0).astype(np.uint8), mode="L"
+        ).filter(ImageFilter.GaussianBlur(4.0)).resize((columns, rows), Image.Resampling.BOX)
+        height_values_cells = np.asarray(height_image, dtype=float) / 255.0
     lines: list[str] = []
     for row in range(rows):
         chars = []
         for column in range(columns):
-            if coverage[row, column] < 0.30:
+            if coverage[row, column] < 0.5:
                 chars.append(" ")
                 continue
-            value = float(np.clip(values[row, column], 0.0, 1.0)) ** 0.85
-            if columns <= 60:
-                if value > 0.62:
+            value = float(np.clip(values[row, column], 0.0, 1.0))
+            letter_cover = float(letter_values[row, column])
+            # The raised N stays readable with crisp bevel shading: the plateau
+            # is bright, the sloped edge falls one or two character levels.
+            if letter_cover > 0.45:
+                height = float(height_values_cells[row, column])
+                if height > 0.62:
+                    chars.append("█")
+                elif height > 0.50:
                     chars.append("▓")
-                elif value > 0.40:
-                    chars.append("▒")
-                elif value > 0.22:
-                    chars.append("░")
                 else:
-                    chars.append("·")
+                    chars.append("▒")
                 continue
-            index = int(round(value * (len(COIN_RAMP) - 1)))
-            chars.append(COIN_RAMP[index])
+            if letter_cover > 0.18:
+                chars.append("▓")
+                continue
+            # Hard thresholds instead of a smooth ramp: crisp block bands.
+            if value > 0.82:
+                chars.append("█")
+            elif value > 0.60:
+                chars.append("▓")
+            elif value > 0.38:
+                chars.append("▒")
+            elif value > 0.18:
+                chars.append("░")
+            else:
+                chars.append("·")
         lines.append("".join(chars).rstrip())
     return lines
 
