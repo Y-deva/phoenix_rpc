@@ -31,12 +31,12 @@ CAMERA_Z = 3.4
 TAN_HALF = 0.34                # coin fills most of the square canvas
 # Rim / relief heights (world units).  The field is 0, the rim plateau and the
 # N both stand clearly above it so the three levels read as one embossed coin.
-H_RIM = 0.55
+H_RIM = 1.10
 H_N = 0.70
-H_LOGO = 0.30
-LOGO_SCALE = 0.42
+H_LOGO = 0.40
+LOGO_SCALE = 0.46
 LOGO_PATH = Path(__file__).resolve().parents[1] / "nvc_logo.png"
-RIM_INNER = 0.92
+RIM_INNER = 0.86
 # Side light from the upper right, slightly above the coin plane.  A grazing
 # key makes the terminator cross the domed face, so only ~60% of the metal is
 # visible and the rest falls into shadow.
@@ -96,8 +96,14 @@ def _logo_mask(size: int = 1280) -> np.ndarray:
     left = (side - width) // 2
     square[top : top + height, left : left + width] = (crop * 255).astype(np.uint8)
     scaled = Image.fromarray(square, mode="L").resize((size, size), Image.LANCZOS)
-    mask = np.asarray(scaled, dtype=float) / 255.0
-    return (mask >= 0.5).astype(float)
+    mask = (np.asarray(scaled, dtype=float) / 255.0) >= 0.5
+    # Widen the gaps between the logotype elements (thin every bar vertically)
+    # so the embossed stack stays readable at 64x32 characters.  The step count
+    # scales with the mask so a small raster keeps its bars intact.
+    steps = max(1, int(round(10 * size / 1280)))
+    for _ in range(steps):
+        mask = mask & np.roll(mask, 1, axis=0) & np.roll(mask, -1, axis=0)
+    return mask.astype(float)
 
 
 def _face_field(
@@ -287,8 +293,8 @@ def _render_frame(
     color = np.clip(
         ndotl * 0.52 + specular + fresnel + 0.45 * relief, 0.0, 1.0
     ) * lit
-    # A faint floor keeps the silhouette of the shadowed half visible.
-    color = np.clip(color + 0.11 * (kind == 2), 0.0, 1.0)
+    # Only the lit part is visible; the shadowed half stays dark.
+    color = np.clip(color, 0.0, 1.0)
 
     out = np.zeros((directions.shape[0], 4), dtype=float)
     out[:, 0] = color
@@ -335,8 +341,7 @@ def _frame_to_chars(
             # so the metal reads as polished silver instead of soft mid-grey.
             value = max(0.0, min(1.0, (value - 0.10) * 1.55))
             if value <= 0.05:
-                # Keep the coin silhouette visible even in deep shadow.
-                chars.append(ramp[1])
+                chars.append(" ")
             else:
                 index = int(round(value * (len(ramp) - 1)))
                 chars.append(ramp[max(1, min(len(ramp) - 1, index))])
