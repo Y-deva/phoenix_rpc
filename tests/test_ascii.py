@@ -60,7 +60,9 @@ def test_pre_rendered_coin_asset_loads():
     assert all(len(line) == 140 for line in frames[0])
     joined = "".join(frames[0])
     assert set(joined) <= ASSET_CHARS
-    assert "@" in joined
+    # The coin is lit from the side, so any frame has a lit (bright) region
+    # and a shadow region; require at least one bright glyph to prove it.
+    assert any(ch in joined for ch in "+*#%@")
 
 
 def test_missing_coin_asset_returns_empty(tmp_path):

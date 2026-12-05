@@ -26,16 +26,15 @@ DEFAULT_ASSET = ROOT / "phoenix_gui" / "assets" / "coin3d.txt"
 # is shaded purely by light; the ramp only quantizes luminance.
 COIN_RAMP = " .:-=+*#%@"
 RADIUS = 1.0
-HALF_THICKNESS = 0.06          # slightly thicker, so the rim reads as a wall
+HALF_THICKNESS = 0.08          # slightly thicker, so the rim reads as a wall
 CAMERA_Z = 3.4
 TAN_HALF = 0.34                # coin fills most of the square canvas
 # Rim / relief heights (world units).  The field is 0, the rim plateau and the
 # N both stand clearly above it so the three levels read as one embossed coin.
-H_RIM = 0.13
-H_N = 0.16
-RIM_INNER = 0.80
-RIM_RAMP = 0.08
-KEY = np.asarray([0.50, 0.72, 0.48], dtype=float)
+H_RIM = 0.17
+H_N = 0.14
+RIM_INNER = 0.86
+KEY = np.asarray([0.90, 0.10, 0.40], dtype=float)
 KEY /= np.linalg.norm(KEY)
 
 
@@ -97,8 +96,8 @@ def _face_field(mask: np.ndarray, grid: int) -> tuple[np.ndarray, np.ndarray, np
     ys, xs = np.mgrid[RADIUS : -RADIUS : grid * 1j, -RADIUS : RADIUS : grid * 1j]
     radius = np.hypot(xs, ys)
 
-    # Rim: a crisp annular plateau, flat on top, hard inner edge.
-    rim = H_RIM * np.clip((radius - RIM_INNER) / RIM_RAMP, 0.0, 1.0)
+    # Rim: a hard annular plateau — no rounding at the inner or outer edge.
+    rim = H_RIM * (radius >= RIM_INNER).astype(float)
 
     # N: resample the hard letter mask onto the disc grid.
     mh, mw = mask.shape
@@ -106,14 +105,13 @@ def _face_field(mask: np.ndarray, grid: int) -> tuple[np.ndarray, np.ndarray, np
     v = np.clip((1.0 - ys / RADIUS) * 0.5 * (mh - 1), 0, mh - 1).astype(int)
     letter = mask[v, u]
 
-    # Bevel + convex top.  A small blur gives the sloped edge, a larger one
-    # makes the centre bulge so the plateau is convex, not a flat stamp.
-    letter_img = Image.fromarray((np.clip(letter, 0, 1) * 255).astype(np.uint8), mode="L")
-    bevel = np.asarray(letter_img.filter(ImageFilter.GaussianBlur(2.2)), dtype=float) / 255.0
-    core = np.asarray(letter_img.filter(ImageFilter.GaussianBlur(7.0)), dtype=float) / 255.0
-    n_height = H_N * (0.78 * bevel + 0.22 * core)
+    # N: a hard raised plateau — vertical side walls, no bevel, no dome.
+    n_height = H_N * letter
 
-    height = np.where(radius <= RADIUS, rim + n_height, 0.0)
+    # Gentle convex dome so a side light carves a terminator: the face is lit
+    # on one side and falls into shadow on the other (~half the coin visible).
+    dome = 0.12 * np.maximum(1.0 - (radius / RADIUS) ** 2, 0.0)
+    height = np.where(radius <= RADIUS, dome + rim + n_height, 0.0)
 
     gy, gx = np.gradient(height)
     cell = 2.0 * RADIUS / (grid - 1)
@@ -136,9 +134,10 @@ def _render_frame(
     field: tuple[np.ndarray, np.ndarray, np.ndarray],
 ) -> np.ndarray:
     """Ray-trace one coin frame with a fully metallic shader."""
-    phase = math.radians(angle_deg)
-    alpha_tilt = -52.0 + 18.0 * math.sin(phase * 0.9) + 6.0 * math.sin(phase * 2.3 + 1.1)
-    beta_tilt = 15.0 * math.sin(phase * 0.55 + 0.4) + 7.0 * math.sin(phase * 1.7)
+    theta = math.radians(angle_deg)
+    # All three axes rotate at the same angular speed (one period per loop).
+    alpha_tilt = -40.0 + 12.0 * math.sin(theta + 1.0)
+    beta_tilt = 10.0 * math.sin(theta + 2.0)
     rotation = _rotation(alpha_tilt, beta_tilt, angle_deg)
     height_grid, gx_grid, gy_grid = field
 
@@ -203,35 +202,12 @@ def _render_frame(
     normals[kind == 3] = np.asarray([0.0, 0.0, -1.0])
 
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-6)
-    world_normals = normals @ rotation.T
-    view = -directions  # surface -> camera, unit
 
-    ndv = np.clip(np.einsum("ij,ij->i", world_normals, view), 0.0, 1.0)
-    reflect = 2.0 * ndv[:, None] * world_normals - view
-
-    # Environment: a bright "sky" reflected from above, dark below.  Pure metal
-    # has no diffuse term, so this plus Fresnel is what gives the material body.
-    sky = np.clip((reflect[:, 1] + 0.15) / 0.85, 0.0, 1.0)
-    env = 0.04 + 0.96 * sky
-
-    # Tight key specular from the top-right.
-    half = KEY[None, :] + view
-    half /= np.maximum(np.linalg.norm(half, axis=1, keepdims=True), 1e-6)
-    ndh = np.clip(np.einsum("ij,ij->i", world_normals, half), 0.0, 1.0)
-    specular = np.power(ndh, 420.0) * 3.4
-
-    # Fresnel: grazing angles blaze, exactly like polished silver.
-    fresnel = 0.06 + 0.94 * np.power(1.0 - ndv, 5.0)
-
-    # Relief: raised rim and N catch the key light and read brighter than the
-    # recessed field, so the three height levels separate clearly.
-    relief = np.zeros(directions.shape[0], dtype=float)
-    if np.any(top):
-        relief[top] = np.clip(_sample_grid(height_grid, px[top], py[top]) / H_N, 0.0, 1.0)
-
-    color = env * (0.55 + 0.45 * fresnel) + specular + 0.38 * relief
-    # High-contrast metal: crush shadows, let highlights clip slightly.
-    color = np.clip((color - 0.18) * 1.8, 0.0, 1.15)
+    # The key light lives in the coin's own frame, so the lit half is pinned to
+    # the coin and rotates with it: at most ~60% is ever visible, the rest stays
+    # in shadow, and no light reflects back into the camera.
+    diffuse = np.clip(np.einsum("ij,j->i", normals, KEY), 0.0, 1.0)
+    color = np.clip((diffuse - 0.40) * 3.0, 0.0, 1.0)
 
     out = np.zeros((directions.shape[0], 4), dtype=float)
     out[:, 0] = color
@@ -264,10 +240,6 @@ def _frame_to_chars(
     )
     coverage = np.clip(rgb[:, :, 3], 0.0, 1.0)
 
-    lit = values[coverage > 0.5]
-    hi = float(np.percentile(lit, 98)) if lit.size else 1.0
-    values = np.clip(values / max(hi, 0.2), 0.0, 1.0) ** 1.2
-    values = np.clip((values - 0.06) * 1.1, 0.0, 1.0)
     ramp = COIN_RAMP
 
     lines: list[str] = []
