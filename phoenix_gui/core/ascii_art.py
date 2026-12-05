@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 
 ALLOWED_CHARS = frozenset(" ░▒▓█▀▄▐▌N")
-ASSET_CHARS = frozenset(" .·░▒▓█")
+ASSET_CHARS = frozenset(" .:-=+*#%@")
 ASSET_PATH = Path(__file__).resolve().parents[1] / "assets" / "coin3d.txt"
 ASSET_MAGIC = "PHOENIX-COIN3D"
 N_PATTERN = (

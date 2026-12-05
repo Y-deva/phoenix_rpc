@@ -23,11 +23,11 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ASSET = ROOT / "phoenix_gui" / "assets" / "coin3d.txt"
 RAMP = " .·:-=+*#%@"
 # Ramp tuned for a metallic look: sparse highlights, dense mid-tones.
-COIN_RAMP = " .·░▒▓█"
+COIN_RAMP = " .:-=+*#%@"  # ordinary keyboard characters, darkest to brightest
 RADIUS = 1.0
 HALF_THICKNESS = 0.0425
 CAMERA_Z = 3.2
-TAN_HALF = 0.42
+TAN_HALF = 0.34
 KEY = np.asarray([0.55, 0.62, 0.56], dtype=float)
 KEY /= np.linalg.norm(KEY)
 
@@ -84,8 +84,10 @@ def _n_mask(size: int = 640) -> np.ndarray:
 def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Ray-trace one coin frame with silver metal, wide rim and convex N."""
     phase = math.radians(angle_deg)
-    alpha_tilt = -55.0 + 10.0 * math.sin(phase * 1.1)
-    beta_tilt = 7.0 * math.sin(phase * 0.6 + 0.35)
+    # Slow tumble around all three axes: yaw is the angle, pitch/roll wobble
+    # with different frequencies so the silhouette keeps changing.
+    alpha_tilt = -52.0 + 20.0 * math.sin(phase * 0.9) + 7.0 * math.sin(phase * 2.3 + 1.1)
+    beta_tilt = 17.0 * math.sin(phase * 0.55 + 0.4) + 8.0 * math.sin(phase * 1.7)
     rotation = _rotation(alpha_tilt, beta_tilt, angle_deg)
     ys, xs = np.mgrid[1:-1:complex(size), -1:1:complex(size)]
     directions = np.stack(
@@ -151,16 +153,11 @@ def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> tuple[np.nda
             [px[top] / np.maximum(radius, 1e-6), py[top] / np.maximum(radius, 1e-6), np.zeros_like(radius)],
             axis=-1,
         )
-        # Wide polished rim (0.90..1.00) with a narrow groove at its inner edge.
-        rim = np.clip((radius - (RADIUS - 0.10)) / 0.10, 0.0, 1.0)
-        bevel = np.clip((radius - (RADIUS - 0.16)) / 0.06, 0.0, 1.0)
-        groove = np.exp(-((radius - face_radius) ** 2) / (2.0 * 0.018 ** 2))
-        albedo[top] = silver * (0.82 + 0.20 * rim) - 0.16 * groove
-        normals[top] = np.stack(
-            [normals[top][:, 0], normals[top][:, 1], normals[top][:, 2]], axis=-1
-        )
-        normals[top] = normals[top] * (1.0 - bevel[:, None]) + radial * (bevel[:, None] * 0.95)
-        spec_strength[top] = 0.95 + 0.45 * rim
+        # Flat rim: a crisp annular band with a hard inner groove, no rounding.
+        rim = np.clip((radius - (RADIUS - 0.12)) / 0.12, 0.0, 1.0)
+        groove = np.exp(-((radius - face_radius) ** 2) / (2.0 * 0.016 ** 2))
+        albedo[top] = silver * (0.88 + 0.06 * rim) - 0.26 * groove
+        spec_strength[top] = 0.9 + 0.2 * rim
 
         # Convex N: a smooth dome with polished edges, same silver material.
         uv = np.stack(
@@ -183,8 +180,8 @@ def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> tuple[np.nda
         normals[top][:, 0] -= np.where(inside, bevel_x * 3.4, 0.0)
         normals[top][:, 1] -= np.where(inside, bevel_y * 3.4, 0.0)
         normals[top][:, 2] += np.where(inside, height_values * 0.95, 0.0)
-        albedo[top] += np.where(inside, 0.30 * height_values, 0.0)
-        spec_strength[top] += np.where(inside, 0.90 * height_values, 0.0)
+        albedo[top] += np.where(inside, 0.42 * height_values, 0.0)
+        spec_strength[top] += np.where(inside, 1.20 * height_values, 0.0)
 
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-6)
     world_normals = normals @ rotation.T
@@ -193,13 +190,13 @@ def _render_frame(angle_deg: float, size: int, mask: np.ndarray) -> tuple[np.nda
     half = KEY[None, :] + view
     half /= np.maximum(np.linalg.norm(half, axis=1, keepdims=True), 1e-6)
     specular = (
-        np.power(np.clip(np.einsum("ij,ij->i", world_normals, half), 0.0, 1.0), 140.0)
+        np.power(np.clip(np.einsum("ij,ij->i", world_normals, half), 0.0, 1.0), 220.0)
         * spec_strength
-        * 1.55
+        * 2.30
     )
     fresnel = np.power(1.0 - np.clip(np.einsum("ij,ij->i", world_normals, view), 0.0, 1.0), 3.0)
-    shade = 0.10 + 0.62 * diffuse + 0.10 * np.clip(np.einsum("ij,ij->i", world_normals, view), 0.0, 1.0)
-    color = albedo * shade + specular + fresnel * 0.34
+    shade = 0.05 + 0.48 * diffuse + 0.12 * np.clip(np.einsum("ij,ij->i", world_normals, view), 0.0, 1.0)
+    color = albedo * shade + specular + fresnel * 0.52
     color = np.clip(color, 0.0, 1.25)
     color = np.power(color / 1.25, 0.95) * 1.25
 
@@ -245,10 +242,14 @@ def _frame_to_chars(
     )
     coverage = np.clip(rgb[:, :, 3], 0.0, 1.0)
 
-    # Maximum contrast: everything below the cut-off disappears, so roughly
-    # half of the coin is swallowed by the background while the lit half keeps
-    # a single silver tone.
-    values = np.clip((values - 0.33) * 3.0, 0.0, 1.0)
+    # Deep-metal contrast: normalize against the brightest 3% so every frame
+    # uses the full keyboard ramp, push midtones down, and let the shadow half
+    # fall into the background.
+    lit = values[coverage > 0.5]
+    hi = float(np.percentile(lit, 97)) if lit.size else 1.0
+    values = np.clip(values / max(hi, 0.2), 0.0, 1.0) ** 2.0
+    values = np.clip((values - 0.14) * 1.15, 0.0, 1.0)
+    ramp = COIN_RAMP
 
     lines: list[str] = []
     for row in range(rows):
@@ -258,14 +259,11 @@ def _frame_to_chars(
                 chars.append(" ")
                 continue
             value = float(values[row, column])
-            if value <= 0.02:
+            if value <= 0.03:
                 chars.append(" ")
-            elif value < 0.30:
-                chars.append("░")
-            elif value < 0.65:
-                chars.append("▒")
             else:
-                chars.append("█")
+                index = int(round(value * (len(ramp) - 1)))
+                chars.append(ramp[max(1, min(len(ramp) - 1, index))])
         lines.append("".join(chars).rstrip())
     return lines
 
