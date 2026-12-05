@@ -33,6 +33,9 @@ TAN_HALF = 0.34                # coin fills most of the square canvas
 # N both stand clearly above it so the three levels read as one embossed coin.
 H_RIM = 0.90
 H_N = 0.70
+H_LOGO = 0.20
+LOGO_SCALE = 0.52
+LOGO_PATH = Path(__file__).resolve().parents[1] / "nvc_logo.png"
 RIM_INNER = 0.86
 # Side light from the upper right, slightly above the coin plane.  A grazing
 # key makes the terminator cross the domed face, so only ~60% of the metal is
@@ -71,12 +74,40 @@ def _n_mask(size: int = 640) -> np.ndarray:
     return (mask >= 0.5).astype(float)
 
 
-def _face_field(mask: np.ndarray, grid: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _logo_mask(size: int = 1280) -> np.ndarray:
+    """Rasterise the Phoenix coin-stack logo as the raised coin-face relief."""
+    try:
+        with Image.open(LOGO_PATH) as image:
+            data = np.asarray(image.convert("RGBA")).astype(int)
+    except (OSError, ValueError):
+        return _n_mask(size)
+    red, green, blue, alpha = data[..., 0], data[..., 1], data[..., 2], data[..., 3]
+    # The supplied PNG stores the copper bars as orange RGB with a transparent
+    # alpha and the gaps as opaque white; isolate the copper either way.
+    bars = (alpha < 128) & ((red - blue) > 60)
+    ys, xs = np.nonzero(bars)
+    if len(xs) == 0:
+        return _n_mask(size)
+    crop = ~bars[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+    height, width = crop.shape
+    side = max(height, width)
+    square = np.zeros((side, side), dtype=np.uint8)
+    top = (side - height) // 2
+    left = (side - width) // 2
+    square[top : top + height, left : left + width] = (crop * 255).astype(np.uint8)
+    scaled = Image.fromarray(square, mode="L").resize((size, size), Image.LANCZOS)
+    mask = np.asarray(scaled, dtype=float) / 255.0
+    return (mask >= 0.5).astype(float)
+
+
+def _face_field(
+    mask: np.ndarray, grid: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Build the coin-face height field and its gradient over [-RADIUS, RADIUS]^2.
 
     The field is 0; the rim rises to ``H_RIM`` as a flat plateau with a hard
-    inner edge; the N rises to ``H_N`` as a convex plateau (a small blurred
-    core makes its centre bulge).  Returns (height, gx, gy) grids.
+    inner edge; the Phoenix logo rises to ``H_N`` as a convex plateau (a small
+    blurred core makes its bars bulge).  Returns (height, gx, gy) grids.
     """
     ys, xs = np.mgrid[RADIUS : -RADIUS : grid * 1j, -RADIUS : RADIUS : grid * 1j]
     radius = np.hypot(xs, ys)
@@ -90,13 +121,15 @@ def _face_field(mask: np.ndarray, grid: int) -> tuple[np.ndarray, np.ndarray, np
     # shadow edge — the classic embossed / convex "N".
     letter_img = Image.fromarray((mask * 255.0).astype(np.uint8), mode="L")
     letter_soft = np.asarray(
-        letter_img.filter(ImageFilter.GaussianBlur(radius=2.5)), dtype=float
+        letter_img.filter(ImageFilter.GaussianBlur(radius=3.5)), dtype=float
     ) / 255.0
     mh, mw = letter_soft.shape
-    u = np.clip((xs / RADIUS + 1.0) * 0.5 * (mw - 1), 0, mw - 1).astype(int)
-    v = np.clip((1.0 - ys / RADIUS) * 0.5 * (mh - 1), 0, mh - 1).astype(int)
-    letter = letter_soft[v, u]
-    n_height = H_N * letter
+    logo_r = RADIUS * LOGO_SCALE
+    u = np.clip((xs / logo_r + 1.0) * 0.5 * (mw - 1), 0, mw - 1).astype(int)
+    v = np.clip((1.0 - ys / logo_r) * 0.5 * (mh - 1), 0, mh - 1).astype(int)
+    inside = (np.abs(xs) <= logo_r) & (np.abs(ys) <= logo_r)
+    letter = np.where(inside, letter_soft[v, u], 0.0)
+    n_height = H_LOGO * letter
 
     # Flat field with a gentle convex dome: the field height stays near 0 while
     # the dome gives the face a slight curvature so a fixed side light carves a
@@ -108,7 +141,7 @@ def _face_field(mask: np.ndarray, grid: int) -> tuple[np.ndarray, np.ndarray, np
     cell = 2.0 * RADIUS / (grid - 1)
     gx /= cell
     gy /= cell
-    return height, gx, gy
+    return height, gx, gy, letter
 
 
 def _sample_grid(grid: np.ndarray, px: np.ndarray, py: np.ndarray) -> np.ndarray:
@@ -122,7 +155,7 @@ def _sample_grid(grid: np.ndarray, px: np.ndarray, py: np.ndarray) -> np.ndarray
 def _render_frame(
     angle_deg: float,
     size: int,
-    field: tuple[np.ndarray, np.ndarray, np.ndarray],
+    field: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
 ) -> np.ndarray:
     """Ray-trace one coin frame with a fully metallic shader."""
     theta = math.radians(angle_deg)
@@ -140,7 +173,7 @@ def _render_frame(
     rx = np.asarray([[1.0, 0.0, 0.0], [0.0, c_a, -s_a], [0.0, s_a, c_a]], dtype=float)
     rz = np.asarray([[c_b, -s_b, 0.0], [s_b, c_b, 0.0], [0.0, 0.0, 1.0]], dtype=float)
     rotation = rz @ rx
-    height_grid, gx_grid, gy_grid = field
+    height_grid, gx_grid, gy_grid, relief_grid = field
 
     ys, xs = np.mgrid[1:-1:complex(size), -1:1:complex(size)]
     directions = np.stack(
@@ -227,11 +260,35 @@ def _render_frame(
     # Adaptive terminator: pick the iso-luminance contour that leaves exactly
     # VISIBLE_PERCENT of the coin lit, so the metal never reads brighter than
     # the requested share and the rest stays in deep shadow.
+    # The visibility terminator follows the smooth dome, not the fine relief:
+    # otherwise the wide, flat logo bars would occupy the median normal and the
+    # 60% cap would push the entire face into shadow.
+    dome_gx = -2.0 * DOME * px / (RADIUS * RADIUS)
+    dome_gy = -2.0 * DOME * py / (RADIUS * RADIUS)
+    dome_normals = np.stack(
+        [-dome_gx, -dome_gy, np.ones_like(px)], axis=-1
+    )
+    with np.errstate(invalid="ignore", divide="ignore"):
+        dome_normals /= np.maximum(
+            np.linalg.norm(dome_normals, axis=1, keepdims=True), 1e-6
+        )
+        dome_normals = np.nan_to_num(dome_normals, nan=0.0, posinf=0.0, neginf=0.0)
+    world_dome = dome_normals @ rotation.T
+    dome_ndotl = np.clip(np.einsum("ij,j->i", world_dome, KEY), 0.0, 1.0)
     lit_threshold = 0.0
     if np.any(hit):
-        lit_threshold = float(np.percentile(ndotl[hit], 100.0 - VISIBLE_PERCENT))
-    lit = np.clip((ndotl - lit_threshold) / 0.05, 0.0, 1.0)
-    color = np.clip(ndotl * 0.45 + specular + fresnel, 0.0, 1.0) * lit
+        lit_threshold = float(
+            np.percentile(dome_ndotl[hit], 100.0 - VISIBLE_PERCENT)
+        )
+    lit = np.clip((dome_ndotl - lit_threshold) / 0.05, 0.0, 1.0)
+    relief = np.zeros_like(ndotl)
+    if np.any(top):
+        relief[top] = _sample_grid(relief_grid, px[top], py[top])
+    color = np.clip(
+        ndotl * 0.52 + specular + fresnel + 0.45 * relief, 0.0, 1.0
+    ) * lit
+    # A faint floor keeps the silhouette of the shadowed half visible.
+    color = np.clip(color + 0.11 * (kind == 2), 0.0, 1.0)
 
     out = np.zeros((directions.shape[0], 4), dtype=float)
     out[:, 0] = color
@@ -278,7 +335,8 @@ def _frame_to_chars(
             # so the metal reads as polished silver instead of soft mid-grey.
             value = max(0.0, min(1.0, (value - 0.10) * 1.55))
             if value <= 0.05:
-                chars.append(" ")
+                # Keep the coin silhouette visible even in deep shadow.
+                chars.append(ramp[1])
             else:
                 index = int(round(value * (len(ramp) - 1)))
                 chars.append(ramp[max(1, min(len(ramp) - 1, index))])
@@ -288,7 +346,7 @@ def _frame_to_chars(
 
 def render(columns: int, rows: int, frames: int, render_size: int, output: Path) -> list[list[str]]:
     """Render all frames and write the text asset."""
-    mask = _n_mask()
+    mask = _logo_mask()
     field = _face_field(mask, render_size)
     all_frames: list[list[str]] = []
     for index in range(frames):
@@ -322,7 +380,7 @@ def main() -> None:
     parser.add_argument("--preview", type=Path, default=None)
     args = parser.parse_args()
 
-    mask = _n_mask()
+    mask = _logo_mask()
     field = _face_field(mask, args.size)
     if args.preview:
         rgba = _render_frame(0, args.size, field)

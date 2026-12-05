@@ -105,6 +105,12 @@ def run() -> int:
                     break
                 QTest.qWait(100)
             QTest.qWait(args.wait)
+            coin = getattr(window, "ascii_coin", None)
+            if coin is not None and hasattr(coin, "_clock"):
+                # Show a deterministic, face-on frame in documentation shots.
+                coin._clock.restart()
+                coin._index = 0
+                coin.update()
             target = args.output / f"{page_id}{args.suffix}.png"
             window.grab().save(str(target))
             print(f"saved {target}")

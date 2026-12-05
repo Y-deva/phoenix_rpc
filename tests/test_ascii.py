@@ -73,3 +73,13 @@ def test_corrupted_coin_asset_returns_empty(tmp_path):
     path = tmp_path / "coin.txt"
     path.write_text("PHOENIX-COIN3D 4 4 2\n# frame\nabc\n", encoding="utf-8")
     assert load_coin_frames(path) == ()
+
+
+def test_logo_mask_uses_the_project_logo():
+    from tools.render_coin3d import _logo_mask
+
+    mask = _logo_mask(64)
+    assert mask.shape == (64, 64)
+    # The copper stack covers a solid share of the square; a letter glyph or an
+    # empty mask would be far outside this range.
+    assert 0.40 < float(mask.mean()) < 0.85

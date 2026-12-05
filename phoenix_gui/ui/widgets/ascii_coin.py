@@ -193,7 +193,9 @@ class AsciiCoin(QWidget):
         font.setPixelSize(size)
         metrics = QFontMetrics(font)
         advance = max(1, metrics.horizontalAdvance("█"))
-        line_height = max(size + 3, metrics.height())
+        # Keep the cell close to the glyph advance ratio so a square 3D
+        # render is not stretched into a vertical oval by tall line spacing.
+        line_height = max(size + 1, metrics.height() - 1)
         text_width = advance * columns
         text_height = line_height * rows
         scale = min(width / text_width, height / text_height) if text_width and text_height else 0.0
