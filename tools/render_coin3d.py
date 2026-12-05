@@ -121,21 +121,20 @@ def _render_frame(
 ) -> np.ndarray:
     """Ray-trace one coin frame with a fully metallic shader."""
     theta = math.radians(angle_deg)
-    # Donut-style continuous rotation (a1k0n / Denbergvanthijs gist): angles
-    # accumulate linearly and the 48-frame loop is seamless.  The self-spin and
-    # the precession of the tilt axis run at DIFFERENT angular speeds, so the
-    # fixed world light visibly sweeps across the coin instead of rotating with
-    # it.  The fixed tilt keeps the coin face-on (never an edge-on sliver).
-    tilt = 0.35
-    c_t, s_t = math.cos(tilt), math.sin(tilt)
-    spin = theta                 # one full self-rotation per loop
-    prec = 2.0 * theta           # two precession turns per loop -> light is fixed
-    c_p, s_p = math.cos(prec), math.sin(prec)
-    c_s, s_s = math.cos(spin), math.sin(spin)
-    rz_prec = np.asarray([[c_p, -s_p, 0.0], [s_p, c_p, 0.0], [0.0, 0.0, 1.0]], dtype=float)
-    rx_tilt = np.asarray([[1.0, 0.0, 0.0], [0.0, c_t, -s_t], [0.0, s_t, c_t]], dtype=float)
-    rz_spin = np.asarray([[c_s, -s_s, 0.0], [s_s, c_s, 0.0], [0.0, 0.0, 1.0]], dtype=float)
-    rotation = rz_prec @ rx_tilt @ rz_spin
+    # Donut-style rotation, copied from the a1k0n / Denbergvanthijs gist: two
+    # angles accumulate linearly.  A turns the coin around world X, so the face
+    # tumbles through edge-on to the back side and back again (you see BOTH
+    # sides); B spins the coin around its own Z axis so the N rotates.  The two
+    # rates differ (1 vs 2 turns per loop), so the fixed world light visibly
+    # sweeps across the metal instead of rotating with it.  Both complete whole
+    # turns over 48 frames, so the loop is seamless.
+    a = theta
+    b = 2.0 * theta
+    c_a, s_a = math.cos(a), math.sin(a)
+    c_b, s_b = math.cos(b), math.sin(b)
+    rx = np.asarray([[1.0, 0.0, 0.0], [0.0, c_a, -s_a], [0.0, s_a, c_a]], dtype=float)
+    rz = np.asarray([[c_b, -s_b, 0.0], [s_b, c_b, 0.0], [0.0, 0.0, 1.0]], dtype=float)
+    rotation = rz @ rx
     height_grid, gx_grid, gy_grid = field
 
     ys, xs = np.mgrid[1:-1:complex(size), -1:1:complex(size)]
@@ -196,7 +195,14 @@ def _render_frame(
         gy_s = _sample_grid(gy_grid, px[top], py[top])
         n_top = np.stack([-gx_s, -gy_s, np.ones_like(gx_s)], axis=-1)
         normals[top] = n_top
-    normals[kind == 3] = np.asarray([0.0, 0.0, -1.0])
+    bottom = kind == 3
+    if np.any(bottom):
+        # Mirror X so the embossed N reads correctly when the coin shows its
+        # reverse side; the relief protrudes downward, so Z is flipped.
+        gx_b = _sample_grid(gx_grid, -bottom_x[bottom], bottom_y[bottom])
+        gy_b = _sample_grid(gy_grid, -bottom_x[bottom], bottom_y[bottom])
+        n_bottom = np.stack([-gx_b, gy_b, -np.ones_like(gx_b)], axis=-1)
+        normals[bottom] = n_bottom
 
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-6)
 
@@ -211,9 +217,9 @@ def _render_frame(
     ndotl = np.clip(np.einsum("ij,j->i", world_normals, KEY), 0.0, 1.0)
     ndoth = np.clip(np.einsum("ij,j->i", world_normals, half), 0.0, 1.0)
     ndotv = np.clip(np.einsum("ij,j->i", world_normals, view), 0.0, 1.0)
-    specular = np.power(ndoth, 60.0) * 1.6
-    fresnel = np.power(1.0 - ndotv, 4.0) * 0.40
-    color = np.clip(ndotl * 0.50 + specular + fresnel, 0.0, 1.0)
+    specular = np.power(ndoth, 90.0) * 1.9
+    fresnel = np.power(1.0 - ndotv, 4.0) * 0.55
+    color = np.clip(ndotl * 0.45 + specular + fresnel, 0.0, 1.0)
 
     out = np.zeros((directions.shape[0], 4), dtype=float)
     out[:, 0] = color
@@ -256,7 +262,10 @@ def _frame_to_chars(
                 chars.append(" ")
                 continue
             value = float(values[row, column])
-            if value <= 0.08:
+            # Contrast stretch: crush the shadow floor and push the highlights,
+            # so the metal reads as polished silver instead of soft mid-grey.
+            value = max(0.0, min(1.0, (value - 0.10) * 1.55))
+            if value <= 0.05:
                 chars.append(" ")
             else:
                 index = int(round(value * (len(ramp) - 1)))
