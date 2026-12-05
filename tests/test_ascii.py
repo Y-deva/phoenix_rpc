@@ -62,14 +62,15 @@ def test_pre_rendered_coin_asset_loads():
     assert set(joined) <= ASSET_CHARS
     # The coin is lit from the side, so any frame has a lit (bright) region
     # and a shadow region; require at least one bright glyph to prove it.
-    assert any(ch in joined for ch in "█▓▀▄")
+    assert any(ch in joined for ch in "+*#%@")
 
 
-def test_half_block_asset_uses_vertical_subpixels():
+def test_asset_uses_only_keyboard_characters():
     frames = load_coin_frames()
     joined = "".join(frames[0])
-    # Half-block glyphs resolve two vertical samples per cell.
-    assert "▀" in joined or "▄" in joined
+    # Only characters reachable from a normal keyboard are allowed.
+    assert all(" " <= ch <= "~" for ch in joined)
+    assert set(joined) <= ASSET_CHARS
 
 
 def test_missing_coin_asset_returns_empty(tmp_path):

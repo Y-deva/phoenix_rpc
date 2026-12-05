@@ -315,7 +315,7 @@ def _render_frame(
     radius_px = np.hypot(px, py)
     rim_glow = 0.45 * (radius_px >= RADIUS * 0.93)
     color = np.clip(
-        ndotl * 0.45 + specular + fresnel + 0.55 * relief + rim_glow, 0.0, 1.0
+        ndotl * 0.62 + specular + fresnel + 0.55 * relief + rim_glow, 0.0, 1.0
     ) * lit + rim_glow
     # The bar tops read as darker inked metal, so the logo stays legible on
     # both faces without relying on fine relief shading.
@@ -368,7 +368,7 @@ def _frame_to_halfblocks(
             flat = values[covered]
             cut = float(np.quantile(flat, 0.55))
             visible = covered & (values > cut)
-            stretched = np.clip((values - cut) / max(1e-6, 1.0 - cut), 0.0, 1.0)
+            stretched = np.clip((values - cut) * 2.2, 0.0, 1.0)
 
     def level(index: int, column: int) -> int:
         if not visible[index, column]:
@@ -395,6 +395,72 @@ def _frame_to_halfblocks(
                 chars.append("▀")
             else:
                 chars.append("▄")
+        lines.append("".join(chars).rstrip())
+    return lines
+
+
+def _frame_to_ascii(
+    rgba: np.ndarray,
+    ink: np.ndarray | None,
+    columns: int,
+    rows: int,
+) -> list[str]:
+    """Convert a frame to keyboard-only ASCII characters.
+
+    Uses the ramp ``" .:-=+*#%@"``: every glyph is reachable from a normal
+    keyboard.  Logo cells are cut out (space) so the embossed logotype stays
+    readable on both faces.
+    """
+    if np.issubdtype(rgba.dtype, np.floating):
+        rgba_u8 = np.clip(rgba * 255.0, 0, 255).astype(np.uint8)
+    else:
+        rgba_u8 = rgba.astype(np.uint8)
+    image = Image.fromarray(rgba_u8, mode="RGBA").resize(
+        (columns, rows), Image.Resampling.BOX
+    )
+    rgb = np.asarray(image, dtype=float) / 255.0
+    values = np.clip(
+        rgb[:, :, 0] * 0.299 + rgb[:, :, 1] * 0.587 + rgb[:, :, 2] * 0.114, 0.0, 1.0
+    )
+    coverage = np.clip(rgb[:, :, 3], 0.0, 1.0)
+    ink_cells = None
+    if ink is not None:
+        ink_image = Image.fromarray(
+            np.clip(ink * 255.0, 0, 255).astype(np.uint8), mode="L"
+        )
+        ink_cells = (
+            np.asarray(ink_image.resize((columns, rows), Image.Resampling.BOX), dtype=float)
+            / 255.0
+            >= 0.5
+        )
+
+    ramp = COIN_RAMP
+    covered = coverage >= 0.5
+    stretched = np.clip((values - 0.10) * 1.55, 0.0, 1.0)
+    visible = covered & (stretched > 0.05)
+    covered_count = int(covered.sum())
+    if covered_count:
+        share = float(visible.sum()) / covered_count
+        if share > MAX_VISIBLE_SHARE:
+            flat = values[covered]
+            cut = float(np.quantile(flat, 0.55))
+            visible = covered & (values > cut)
+            stretched = np.clip((values - cut) * 2.2, 0.0, 1.0)
+
+    lines: list[str] = []
+    for row in range(rows):
+        chars: list[str] = []
+        for column in range(columns):
+            if not visible[row, column]:
+                chars.append(" ")
+                continue
+            if ink_cells is not None and ink_cells[row, column]:
+                chars.append(" ")
+                continue
+            # Lift the midtones so the lit metal reads as dense glyphs.
+            value = float(stretched[row, column]) ** 0.55
+            index = int(round(value * (len(ramp) - 1)))
+            chars.append(ramp[max(1, min(len(ramp) - 1, index))])
         lines.append("".join(chars).rstrip())
     return lines
 
@@ -446,7 +512,7 @@ def _frame_to_chars(
             visible = np.zeros_like(covered)
             visible[covered] = picked
             cut = float(flat[order[-1]])
-            stretched = np.clip((values - cut) / max(1e-6, 1.0 - cut), 0.0, 1.0)
+            stretched = np.clip((values - cut) * 2.2, 0.0, 1.0)
 
     lines: list[str] = []
     for row in range(rows):
@@ -455,7 +521,8 @@ def _frame_to_chars(
             if not visible[row, column]:
                 chars.append(" ")
                 continue
-            value = float(stretched[row, column])
+            # Lift the midtones so the lit metal reads as dense glyphs.
+            value = float(stretched[row, column]) ** 0.55
             index = int(round(value * (len(ramp) - 1)))
             chars.append(ramp[max(1, min(len(ramp) - 1, index))])
         lines.append("".join(chars).rstrip())
@@ -470,7 +537,7 @@ def render(columns: int, rows: int, frames: int, render_size: int, output: Path)
     for index in range(frames):
         angle = 360.0 * index / frames
         rgba, ink = _render_frame(angle, render_size, field)
-        all_frames.append(_frame_to_halfblocks(rgba, ink, columns, rows))
+        all_frames.append(_frame_to_ascii(rgba, ink, columns, rows))
         print(f"frame {index + 1}/{frames} ({angle:.1f}°)", flush=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", encoding="utf-8") as handle:
