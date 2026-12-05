@@ -43,7 +43,12 @@ RIM_INNER = 0.86
 KEY = np.asarray([0.82, 0.38, 0.34], dtype=float)
 KEY /= np.linalg.norm(KEY)
 DOME = 0.28                    # shallow convex face -> readable terminator
-VISIBLE_PERCENT = 60.0         # at most this share of the coin is lit
+VISIBLE_PERCENT = 60.0
+
+# Final character pass always reveals 20-60% of the coin silhouette.
+MIN_VISIBLE_SHARE = 0.20
+MAX_VISIBLE_SHARE = 0.60
+TARGET_VISIBLE_SHARE = 0.45         # at most this share of the coin is lit
 
 
 def _n_mask(size: int = 640) -> np.ndarray:
@@ -329,22 +334,40 @@ def _frame_to_chars(
 
     ramp = COIN_RAMP
 
+    # Show a controlled share of the coin: always between 20% and 60% of its
+    # silhouette, aimed at 45%.  A per-frame luminance quantile makes the share
+    # independent of rotation, so the coin never turns into a thin sliver or a
+    # fully lit disc.
+    covered = coverage >= 0.5
+    stretched = np.clip((values - 0.10) * 1.55, 0.0, 1.0)
+    visible = covered & (stretched > 0.05)
+    covered_count = int(covered.sum())
+    if covered_count:
+        share = float(visible.sum()) / covered_count
+        if share < MIN_VISIBLE_SHARE or share > MAX_VISIBLE_SHARE:
+            # Clamp the revealed share into the 20-60% band by revealing the
+            # brightest 45% of the silhouette by rank (works even for a nearly
+            # black frame, so the coin never disappears completely).
+            flat = values[covered]
+            count = max(1, int(round(TARGET_VISIBLE_SHARE * covered_count)))
+            order = np.argsort(flat)[::-1][:count]
+            picked = np.zeros(covered_count, dtype=bool)
+            picked[order] = True
+            visible = np.zeros_like(covered)
+            visible[covered] = picked
+            cut = float(flat[order[-1]])
+            stretched = np.clip((values - cut) / max(1e-6, 1.0 - cut), 0.0, 1.0)
+
     lines: list[str] = []
     for row in range(rows):
         chars: list[str] = []
         for column in range(columns):
-            if coverage[row, column] < 0.5:
+            if not visible[row, column]:
                 chars.append(" ")
                 continue
-            value = float(values[row, column])
-            # Contrast stretch: crush the shadow floor and push the highlights,
-            # so the metal reads as polished silver instead of soft mid-grey.
-            value = max(0.0, min(1.0, (value - 0.10) * 1.55))
-            if value <= 0.05:
-                chars.append(" ")
-            else:
-                index = int(round(value * (len(ramp) - 1)))
-                chars.append(ramp[max(1, min(len(ramp) - 1, index))])
+            value = float(stretched[row, column])
+            index = int(round(value * (len(ramp) - 1)))
+            chars.append(ramp[max(1, min(len(ramp) - 1, index))])
         lines.append("".join(chars).rstrip())
     return lines
 
