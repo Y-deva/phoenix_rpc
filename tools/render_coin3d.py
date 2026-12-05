@@ -484,6 +484,78 @@ def _frame_to_ascii(
     return lines
 
 
+def _erode(mask: np.ndarray, iterations: int) -> np.ndarray:
+    """Binary erosion with a 4-neighbour kernel (no SciPy dependency)."""
+    core = mask.copy()
+    for _ in range(max(0, iterations)):
+        padded = np.pad(core, 1, mode="constant", constant_values=False)
+        core = (
+            padded[1:-1, 1:-1]
+            & padded[:-2, 1:-1]
+            & padded[2:, 1:-1]
+            & padded[1:-1, :-2]
+            & padded[1:-1, 2:]
+        )
+    return core
+
+
+def _frame_to_logo_ascii(
+    rgba: np.ndarray,
+    ink: np.ndarray | None,
+    columns: int,
+    rows: int,
+) -> list[str]:
+    """Keep only the logotype bars and the rim; everything else is space.
+
+    The user asked for a radical look: the coin field is removed, the bars and
+    the outer board float on an empty background.
+    """
+    if np.issubdtype(rgba.dtype, np.floating):
+        rgba_u8 = np.clip(rgba * 255.0, 0, 255).astype(np.uint8)
+    else:
+        rgba_u8 = rgba.astype(np.uint8)
+    image = Image.fromarray(rgba_u8, mode="RGBA").resize(
+        (columns, rows), Image.Resampling.BOX
+    )
+    rgb = np.asarray(image, dtype=float) / 255.0
+    values = np.clip(
+        rgb[:, :, 0] * 0.299 + rgb[:, :, 1] * 0.587 + rgb[:, :, 2] * 0.114, 0.0, 1.0
+    )
+    covered = rgb[:, :, 3] >= 0.35
+    bars = np.zeros_like(covered)
+    if ink is not None:
+        ink_image = Image.fromarray(
+            np.clip(ink * 255.0, 0, 255).astype(np.uint8), mode="L"
+        )
+        bars = (
+            np.asarray(
+                ink_image.resize((columns, rows), Image.Resampling.BOX), dtype=float
+            )
+            / 255.0
+            >= 0.45
+        )
+        if bars.sum() > 0.55 * max(1, int(covered.sum())):
+            bars = ~bars & covered
+    rim = covered & ~_erode(covered, 2)
+    keep = rim | bars
+    ramp = COIN_RAMP
+    lines: list[str] = []
+    for row in range(rows):
+        chars: list[str] = []
+        for column in range(columns):
+            if not keep[row, column]:
+                chars.append(" ")
+                continue
+            value = float(values[row, column])
+            if rim[row, column]:
+                index = 7
+            else:
+                index = 8
+            chars.append(ramp[index])
+        lines.append("".join(chars).rstrip())
+    return lines
+
+
 def _frame_to_chars(
     rgba: np.ndarray,
     columns: int,
@@ -556,7 +628,7 @@ def render(columns: int, rows: int, frames: int, render_size: int, output: Path)
     for index in range(frames):
         angle = 360.0 * index / frames
         rgba, ink = _render_frame(angle, render_size, field)
-        all_frames.append(_frame_to_ascii(rgba, ink, columns, rows))
+        all_frames.append(_frame_to_logo_ascii(rgba, ink, columns, rows))
         print(f"frame {index + 1}/{frames} ({angle:.1f}°)", flush=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", encoding="utf-8") as handle:
