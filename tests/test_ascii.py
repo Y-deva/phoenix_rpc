@@ -62,7 +62,7 @@ def test_pre_rendered_coin_asset_loads():
     assert set(joined) <= ASSET_CHARS
     # The coin is lit from the side, so any frame has a lit (bright) region
     # and a shadow region; require at least one bright glyph to prove it.
-    assert any(ch in joined for ch in "+*#%@")
+    assert any(ch in joined for ch in "MW&8%B@$")
 
 
 def test_asset_uses_only_keyboard_characters():

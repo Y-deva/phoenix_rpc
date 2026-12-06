@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_ASSET = ROOT / "phoenix_gui" / "assets" / "coin3d.txt"
 # Ordinary keyboard characters, darkest to brightest.  A single silver material
 # is shaded purely by light; the ramp only quantizes luminance.
-COIN_RAMP = " .:-=+*#%@"
+COIN_RAMP = (" .`'\"^:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$")
 RADIUS = 1.0
 HALF_THICKNESS = 0.08          # slightly thicker, so the rim reads as a wall
 CAMERA_Z = 3.4
@@ -176,13 +176,18 @@ def _render_frame(
     # rates differ (1 vs 2 turns per loop), so the fixed world light visibly
     # sweeps across the metal instead of rotating with it.  Both complete whole
     # turns over 48 frames, so the loop is seamless.
-    a = theta
-    b = 2.0 * theta
-    c_a, s_a = math.cos(a), math.sin(a)
-    c_b, s_b = math.cos(b), math.sin(b)
-    rx = np.asarray([[1.0, 0.0, 0.0], [0.0, c_a, -s_a], [0.0, s_a, c_a]], dtype=float)
-    rz = np.asarray([[c_b, -s_b, 0.0], [s_b, c_b, 0.0], [0.0, 0.0, 1.0]], dtype=float)
-    rotation = rz @ rx
+    # Slow tumble around all three axes: 1, 2 and 3 full turns per loop keep
+    # the cycle seamless while every axis advances at its own rate.
+    ax = theta
+    ay = 2.0 * theta
+    az = 3.0 * theta
+    cx, sx = math.cos(ax), math.sin(ax)
+    cy, sy = math.cos(ay), math.sin(ay)
+    cz, sz = math.cos(az), math.sin(az)
+    rx = np.asarray([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]], dtype=float)
+    ry = np.asarray([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]], dtype=float)
+    rz = np.asarray([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]], dtype=float)
+    rotation = rz @ ry @ rx
     height_grid, gx_grid, gy_grid, relief_grid = field
 
     ys, xs = np.mgrid[1:-1:complex(size), -1:1:complex(size)]
@@ -318,13 +323,21 @@ def _render_frame(
         ink[bottom] = _sample_grid(relief_grid, -bottom_x[bottom], bottom_y[bottom])
     radius_px = np.hypot(px, py)
     rim_glow = 0.45 * (radius_px >= RADIUS * 0.93)
-    color = np.clip(
-        ndotl * 0.62 + specular + fresnel + 0.55 * relief + rim_glow, 0.0, 1.0
-    ) * lit + rim_glow
-    # The bar tops read as darker inked metal, so the logo stays legible on
-    # both faces without relying on fine relief shading.
-    color = color * (1.0 - 0.55 * ink)
+    # Polished silver: a studio environment gradient reflected along the
+    # normal, a broad diffuse floor and a tight white highlight, mixed so the
+    # metal reads bright on the lit side and falls into deep shadow on the
+    # other.  The environment is fixed in world space, hence it sweeps across
+    # the surface while the coin tumbles.
+    env_up = np.clip(np.einsum("ij,j->i", world_normals, np.asarray([0.0, 1.0, 0.0])), 0.0, 1.0)
+    env_side = np.clip(np.einsum("ij,j->i", world_normals, np.asarray([0.85, 0.25, 0.45])), 0.0, 1.0)
+    studio = 0.55 * env_up ** 1.3 + 0.35 * env_side ** 2.2
+    diffuse = np.clip(ndotl, 0.0, 1.0) ** 0.9
+    color = 0.06 + 0.42 * diffuse + 0.55 * studio + 1.35 * specular + 0.55 * fresnel
     color = np.clip(color, 0.0, 1.0)
+    # Embossed logotype: the bar walls catch less light than their tops.
+    color = np.clip(color * 0.86 + 0.34 * relief, 0.0, 1.0)
+    # Keep the rim wall readable at every angle.
+    color = np.clip(color + 0.20 * (kind == 1), 0.0, 1.0)
 
     out = np.zeros((directions.shape[0], 4), dtype=float)
     out[:, 0] = color
@@ -702,7 +715,8 @@ def render(columns: int, rows: int, frames: int, render_size: int, output: Path)
     all_frames: list[list[str]] = []
     for index in range(frames):
         angle = 360.0 * index / frames
-        all_frames.append(_frame_to_logo_projected(mask, angle, columns, rows))
+        rgba, ink = _render_frame(angle, max(columns * 10, 480), field)
+        all_frames.append(_frame_to_ascii_wide(rgba, columns, rows, ink))
         print(f"frame {index + 1}/{frames} ({angle:.1f}°)", flush=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", encoding="utf-8") as handle:
@@ -712,6 +726,48 @@ def render(columns: int, rows: int, frames: int, render_size: int, output: Path)
             for line in frame:
                 handle.write(line + "\n")
     return all_frames
+
+
+def _frame_to_ascii_wide(
+    rgba: np.ndarray, columns: int, rows: int, ink: np.ndarray | None = None
+) -> list[str]:
+    """Map a metallic 3D frame onto the wide character ramp.
+
+    The luminance is tone-mapped with a slight gamma lift so the dark side
+    still shows the silhouette, then indexed into a ~70-character ramp of
+    typable symbols.  Alpha below the coverage threshold stays transparent.
+    """
+    lum = np.clip(rgba[:, :, 0], 0.0, 1.0)
+    alpha = rgba[:, :, 3]
+    image = Image.fromarray((lum * 255.0).astype(np.uint8), mode="L")
+    cover = Image.fromarray(((alpha > 0.5) * 255).astype(np.uint8), mode="L")
+    small = np.asarray(image.resize((columns, rows), Image.Resampling.LANCZOS), dtype=float) / 255.0
+    covered = (
+        np.asarray(cover.resize((columns, rows), Image.Resampling.BOX), dtype=float) / 255.0
+        >= 0.35
+    )
+    ramp = COIN_RAMP
+    value = np.clip((small - 0.03) * 1.15, 0.0, 1.0) ** 0.82
+    if ink is not None:
+        ink_small = np.asarray(
+            Image.fromarray(((ink > 0.5) * 255).astype(np.uint8), mode="L").resize(
+                (columns, rows), Image.Resampling.BOX
+            ),
+            dtype=float,
+        ) / 255.0
+        value = np.where(ink_small >= 0.5, 0.72, value)
+    levels = 12
+    slots = np.linspace(1, len(ramp) - 1, levels).astype(int)
+    index = np.clip((value * (levels - 1)).astype(int), 0, levels - 1)
+    index = slots[index]
+    lines: list[str] = []
+    for row in range(rows):
+        chars = [
+            ramp[index[row, column]] if covered[row, column] else " "
+            for column in range(columns)
+        ]
+        lines.append("".join(chars))
+    return lines
 
 
 def save_preview(rgba: np.ndarray, path: Path) -> None:
