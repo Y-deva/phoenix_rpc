@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from PyQt6.QtCore import Qt
@@ -333,20 +335,37 @@ class OverviewPage(ScrollPage):
         self._refresh_market()
 
     def _load(self) -> dict:
-        """Blocking loader executed in the thread pool."""
-        utxos: list[Utxo] = self.service.list_unspent()
-        transactions = self.service.list_transactions(count=500)
-        addresses: list[AddressInfo] = self.service.list_addresses()
+        """Blocking loader executed in the thread pool.
+
+        The five proxy calls are independent, so they run in parallel: on a
+        local daemon this cuts the page latency from ``5 x RPC`` to ``1 x RPC``.
+        Each RPCClient keeps a thread-local session, so parallel calls are safe.
+        """
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            futures = {
+                "utxos": pool.submit(self.service.list_unspent),
+                "transactions": pool.submit(self.service.list_transactions, count=500),
+                "addresses": pool.submit(self.service.list_addresses),
+                "network": pool.submit(self.service.network_info),
+                "chain": pool.submit(self.service.chain_info),
+            }
+            result = {}
+            for key, future in futures.items():
+                try:
+                    result[key] = future.result()
+                except Exception:
+                    result[key] = None
+        utxos = result["utxos"] or []
+        transactions = result["transactions"] or []
+        addresses = result["addresses"] or []
         if self.service.addresses_supported is False:
             addresses = derive_addresses(utxos, transactions)
-        network = self.service.network_info()
-        chain = self.service.chain_info()
         return {
             "utxos": utxos,
             "transactions": transactions,
             "addresses": addresses,
-            "network": network,
-            "chain": chain,
+            "network": result["network"],
+            "chain": result["chain"],
         }
 
     def _apply(self, payload: dict) -> None:
@@ -487,10 +506,13 @@ class OverviewPage(ScrollPage):
             lambda: None,
         )
 
-    def _refresh_market(self) -> None:
+    def _refresh_market(self, force: bool = False) -> None:
         """Fetch price and volume in the background without blocking balances."""
         client = self.context.market
         if client is None or self._market_loading:
+            return
+        self._show_cached_market()
+        if not force and client.is_fresh(self.settings.refresh_seconds / 30.0):
             return
         self._market_loading = True
         days = max(365, int(self.settings.chart_days))
@@ -500,6 +522,23 @@ class OverviewPage(ScrollPage):
             self._on_market_error,
             self._on_market_done,
         )
+
+    def _on_market_error(self, error: BaseException) -> None:
+        """Show a friendly message when the price feed is unreachable."""
+        self._market_loading = False
+        series = getattr(self, "_market_series", None)
+        if series is None or not getattr(series, "has_data", False):
+            self.market_chart.show_message(
+                self.tr_text("Курс недоступен: нет связи с сервисом котировок")
+            )
+        else:
+            self.market_chart.set_subtitle(
+                self.tr_text("Цена и объём, USD · кэш · обновление не удалось")
+            )
+
+    def _on_market_done(self) -> None:
+        """Release the in-flight guard after a market request."""
+        self._market_loading = False
 
     def _apply_market(self, series: MarketSeries) -> None:
         """Render a market snapshot and describe its freshness."""
@@ -527,74 +566,43 @@ class OverviewPage(ScrollPage):
                 f"NVC ≈ ${last:.6f} · {change:+.1f}% за период · {state}{suffix}"
             )
 
+    def _render_market(self) -> None:
+        """Re-apply the last market snapshot (theme change or page refresh)."""
+        series = getattr(self, "_market_series", None)
+        if series is not None and getattr(series, "has_data", False):
+            self._apply_market(series)
+
     def _toggle_market_expanded(self) -> None:
-        """Expand the chart inside the page instead of opening a dialog."""
-        if self._market_series is None or not self._market_series.has_data:
-            return
-        expanded = not self._market_expanded
-        self._market_expanded = expanded
-        for widget in (
+        """Expand the market chart in place and give it the free viewport height."""
+        self._market_expanded = not self._market_expanded
+        expanded = self._market_expanded
+        for container in (
             self.metrics_row,
             self.top_row,
+            self.history_chart,
+            self.distribution_chart,
             self.lower_row,
             self.recent_card,
         ):
-            widget.setVisible(not expanded)
-        self.history_chart.setVisible(not expanded)
+            container.setVisible(not expanded)
         self.market_chart.set_expanded(expanded)
         if expanded:
-            available = max(460, self.scroll.viewport().height() - 150)
-            self.market_chart.setMinimumHeight(available)
-            self.market_chart.setMaximumHeight(available)
-            self.market_chart.canvas.setMinimumHeight(300)
-            self.market_chart.canvas.setMaximumHeight(16777215)
-            self.scroll.verticalScrollBar().setValue(0)
+            available = max(420, self.scroll.viewport().height() - 150)
+            self.market_chart.setFixedHeight(available)
+            self.market_chart.set_compact(False)
+            self.market_chart.canvas.setMinimumHeight(0)
             self.market_chart.set_subtitle(
-                "Цена и объём · расширенный режим · метрики накладываются на график"
+                self.tr_text(
+                    "Расширенный режим: тяните влево, чтобы загрузить историю, колесо — масштаб"
+                )
             )
         else:
             self.market_chart.setMinimumHeight(0)
             self.market_chart.setMaximumHeight(16777215)
-            self.market_chart.canvas.setMinimumHeight(190)
-            self.market_chart.canvas.setMaximumHeight(16777215)
-            self._render_market()
+            self.market_chart.set_compact(False)
+            self._apply_market(self._market_series)
+        self.scroll.verticalScrollBar().setValue(0)
 
-    def _on_market_error(self, error: BaseException) -> None:
-        """Fall back to the cached market snapshot on network errors."""
-        if self._market_series is None:
-            self.market_chart.set_tokens(self.tokens)
-            self.market_chart.show_message(
-                self.tr_text("Курс недоступен: нет связи с сервисом котировок")
-            )
-            self.market_chart.set_subtitle("Цена и объём, USD · нет данных")
-            self.market_note.setText("Курс: нет данных")
-
-    def _on_market_done(self) -> None:
-        """Release the market refresh guard."""
-        self._market_loading = False
-
-    def _render_market(self) -> None:
-        """Repaint the market chart with the latest snapshot."""
-        if self._market_series is None:
-            return
-        self.market_chart.set_tokens(self.tokens)
-        series = self._market_series
-        self.market_chart.plot_market(
-            series.labels,
-            series.prices,
-            series.volumes,
-            self.tokens.get("accent", "#FF8A1F"),
-        )
-
-    def _on_setting_changed(self, key: str, value) -> None:
-        """Reload charts when the configured history window changes."""
-        if key == "behavior/chart_days":
-            self._render_history()
-            self._refresh_market()
-
-    # ------------------------------------------------------------------
-    # Rendering
-    # ------------------------------------------------------------------
     def _render_recent(self) -> None:
         """Rebuild the six newest transaction rows."""
         while self.recent_layout.count():
@@ -720,6 +728,13 @@ class OverviewPage(ScrollPage):
             reversed_values.append(max(0.0, running))
             running -= float(daily_net.get(day, Decimal("0")))
         return list(reversed(reversed_values))
+
+    def _on_setting_changed(self, key: str, _value: object) -> None:
+        """React to settings that change the amount of visible history."""
+        if key == "behavior/chart_days":
+            self._render_history()
+            self._render_market()
+            self._refresh_market()
 
     def apply_theme(self) -> None:
         """Refresh chart colors and icons after a theme change."""

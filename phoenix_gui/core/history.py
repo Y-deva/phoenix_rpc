@@ -10,6 +10,7 @@ on the user's machine).  A damaged database is reported by
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from datetime import date, timedelta
@@ -47,10 +48,12 @@ class BalanceHistoryStore:
         """Open or create the history database at *db_path*."""
         self.path = Path(db_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._connection = self._connect()
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self.path, timeout=5.0)
+        connection = sqlite3.connect(self.path, timeout=5.0, check_same_thread=False)
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("PRAGMA synchronous=NORMAL")
         connection.execute("PRAGMA busy_timeout=5000")
@@ -58,13 +61,22 @@ class BalanceHistoryStore:
 
     @contextmanager
     def _session(self):
-        """Yield a connection that is always closed afterwards."""
-        connection = self._connect()
-        try:
-            yield connection
-            connection.commit()
-        finally:
-            connection.close()
+        """Yield the persistent connection guarded by a re-entrant lock."""
+        with self._lock:
+            try:
+                yield self._connection
+                self._connection.commit()
+            except Exception:
+                self._connection.rollback()
+                raise
+
+    def close(self) -> None:
+        """Close the persistent connection."""
+        with self._lock:
+            try:
+                self._connection.close()
+            except sqlite3.Error:
+                pass
 
     def _init_schema(self) -> None:
         with self._session() as connection:

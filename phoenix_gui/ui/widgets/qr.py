@@ -12,6 +12,9 @@ except ImportError:  # pragma: no cover - optional dependency
     qrcode = None
 
 
+_MATRIX_CACHE: dict[str, list[list[bool]]] = {}
+
+
 class QrCode(QWidget):
     """Paint a QR matrix scaled to the available square area."""
 
@@ -32,14 +35,24 @@ class QrCode(QWidget):
     def set_data(self, text: str) -> None:
         """Encode text into a QR matrix."""
         self._text = text.strip()
+        if not self._text:
+            self._matrix = []
+            self.update()
+            return
+        cached = _MATRIX_CACHE.get(self._text)
+        if cached is not None:
+            self._matrix = cached
+            self.update()
+            return
         self._matrix = []
-        if self._text and qrcode is not None:
+        if qrcode is not None:
             code = qrcode.QRCode(
                 error_correction=qrcode.constants.ERROR_CORRECT_M, border=2, box_size=1
             )
             code.add_data(self._text)
             code.make(fit=True)
             self._matrix = code.get_matrix()
+            _MATRIX_CACHE[self._text] = self._matrix
         self.update()
 
     def set_colors(self, dark: str, light: str) -> None:

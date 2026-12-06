@@ -235,7 +235,16 @@ class TransactionsPage(BasePage):
         self._begin_load(len(self._transactions))
 
     def _rebuild_table(self) -> None:
-        """Rebuild the table from the loaded transaction list."""
+        """Rebuild the table unless the loaded snapshot is unchanged."""
+        signature = (
+            len(self._transactions),
+            self._transactions[0].txid if self._transactions else "",
+            self._transactions[-1].txid if self._transactions else "",
+            sum(int(getattr(tx, "confirmations", 0) or 0) for tx in self._transactions),
+        )
+        if signature == getattr(self, "_rows_signature", None):
+            return
+        self._rows_signature = signature
         mono = self.themes.mono_font
         header = self.table.horizontalHeader()
         sort_column = header.sortIndicatorSection()

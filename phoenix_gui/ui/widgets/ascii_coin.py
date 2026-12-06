@@ -249,7 +249,9 @@ class AsciiCoin(QWidget):
         if scale <= 0:
             return None
         origin_x = (width - text_width * scale) / 2.0
-        origin_y = (height - text_height * scale) / 2.0
+        # Anchor the coin to the bottom edge of its slot so the sidebar
+        # can keep it glued to the version plate with a fixed small gap.
+        origin_y = height - text_height * scale - 2.0
         self._layout_key = key
         self._layout = (
             font,

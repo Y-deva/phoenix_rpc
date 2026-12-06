@@ -89,6 +89,24 @@ NAV_META: tuple[tuple[str, str, str], ...] = (
 )
 
 
+class _LazyPages(dict):
+    """Dict-like page registry that instantiates a page on first access."""
+
+    def __init__(self, factory) -> None:
+        """Store the factory used to create pages on demand."""
+        super().__init__()
+        self._factory = factory
+
+    def __missing__(self, key):
+        page = self._factory(key)
+        self[key] = page
+        return page
+
+    def get(self, key, default=None):
+        """Return an existing page without forcing lazy creation."""
+        return super().get(key, default)
+
+
 class MainWindow(QMainWindow):
     """Coordinate pages, the background daemon and the local RPC proxy."""
 
@@ -275,6 +293,10 @@ class MainWindow(QMainWindow):
         layout.addSpacing(10)
         self._add_nav_section(layout, "ИНСТРУМЕНТЫ", NAV_META[5:])
         layout.addStretch(1)
+        self.daemon_pill = Pill("Демон не запущен", "neutral")
+        self.daemon_pill.setToolTip("Состояние процесса novacoind")
+        layout.addWidget(self.daemon_pill, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addSpacing(4)
         self.ascii_coin = AsciiCoin(
             self.settings,
             self.themes.tokens,
@@ -282,14 +304,10 @@ class MainWindow(QMainWindow):
             asset_path=Path(__file__).resolve().parents[1] / "assets" / "coin3d_sidebar.txt",
             parent=sidebar,
         )
-        self.ascii_coin.setFixedSize(196, 236)
+        self.ascii_coin.setFixedSize(196, 208)
         self.ascii_coin.setToolTip("NovaCoin")
         layout.addWidget(self.ascii_coin, 0, Qt.AlignmentFlag.AlignHCenter)
-        layout.addSpacing(6)
-
-        self.daemon_pill = Pill("Демон не запущен", "neutral")
-        self.daemon_pill.setToolTip("Состояние процесса novacoind")
-        layout.addWidget(self.daemon_pill, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addSpacing(4)
         self.version_label = QLabel(f"Версия {__version__}")
         self.version_label.setObjectName("Faint")
         layout.addWidget(self.version_label)
@@ -413,28 +431,38 @@ class MainWindow(QMainWindow):
         return footer
 
     def _build_pages(self) -> None:
-        """Instantiate every page and connect its shared signals."""
-        for page_class in PAGE_CLASSES:
-            page = page_class(self.context)
-            self._pages[page.page_id] = page
-            self.stack.addWidget(page)
-            page.statusMessage.connect(self._on_page_status)
-            page.errorRaised.connect(self._on_page_error)
-            page.busyChanged.connect(self._on_page_busy)
-            page.navigateRequested.connect(self.navigate)
-            page.transactionSelected.connect(self._open_transaction)
-        self._pages["coins"].sendRequested.connect(self._on_coins_send_requested)
-        settings_page = self._pages["settings"]
-        settings_page.connectionChanged.connect(self._on_connection_settings)
-        settings_page.daemonRestartRequested.connect(self._restart_daemon)
-        settings_page.lockRequested.connect(self.lock_wallet)
-        settings_page.vaultChanged.connect(self._on_vault_changed)
-        self.navigate(
-            self.settings.last_page
-            if self.settings.last_page in self._pages
-            else "overview"
-        )
+        """Create a lazy page registry and open the last visited page."""
+        self._pages = _LazyPages(self._create_page)
+        last = self.settings.last_page
+        if last not in {page_id for page_id, _text, _icon in NAV_META}:
+            last = "overview"
+        self.navigate(last)
 
+    def _create_page(self, page_id: str):
+        """Instantiate one page, connect it and apply the current theme."""
+        page_class = next(
+            (cls for cls in PAGE_CLASSES if cls.page_id == page_id), None
+        )
+        if page_class is None:
+            raise KeyError(page_id)
+        page = page_class(self.context)
+        self.stack.addWidget(page)
+        page.statusMessage.connect(self._on_page_status)
+        page.errorRaised.connect(self._on_page_error)
+        page.busyChanged.connect(self._on_page_busy)
+        page.navigateRequested.connect(self.navigate)
+        page.transactionSelected.connect(self._open_transaction)
+        if page_id == "coins":
+            page.sendRequested.connect(self._on_coins_send_requested)
+        if page_id == "settings":
+            page.connectionChanged.connect(self._on_connection_settings)
+            page.daemonRestartRequested.connect(self._restart_daemon)
+            page.lockRequested.connect(self.lock_wallet)
+            page.vaultChanged.connect(self._on_vault_changed)
+        page.apply_theme()
+        if self.translations.language != SOURCE_LANGUAGE:
+            self.translations.translate_tree(page)
+        return page
 
     def _build_lock_overlay(self) -> None:
         """Create the full-window lock screen above the shell."""
@@ -464,7 +492,9 @@ class MainWindow(QMainWindow):
         if self.demo:
             self.daemon_pill.set_text("Локальные данные")
             self.daemon_pill.set_level("accent")
-            self._pages["settings"].set_daemon_status(
+            settings_page = self._pages.get("settings")
+        if settings_page is not None:
+            settings_page.set_daemon_status(
                 "Демо-режим: novacoind не запускается",
                 self.themes.tokens.get("accent", "#E6EAF0"),
             )
@@ -482,7 +512,7 @@ class MainWindow(QMainWindow):
         """Show a page and update navigation, header and persistence."""
         if self._locked:
             return
-        page = self._pages.get(page_id)
+        page = self._pages[page_id]
         if page is None:
             return
         current = self.stack.currentWidget()
@@ -741,7 +771,9 @@ class MainWindow(QMainWindow):
             ),
             "#A7B1C2",
         )
-        self._pages["settings"].set_daemon_status(text, color)
+        settings_page = self._pages.get("settings")
+        if settings_page is not None:
+            settings_page.set_daemon_status(text, color)
         if state == STATE_RUNNING:
             self.daemon_pill.setToolTip(
                 "Демон запущен"
@@ -1080,6 +1112,8 @@ class MainWindow(QMainWindow):
         self.settings.window_geometry = self.saveGeometry()
         self.settings.window_state = self.saveState()
         self.settings.sync()
+        if self.history is not None:
+            self.history.close()
 
     def _setup_tray(self) -> None:
         """Create a tray icon with quick actions and a live sync line."""

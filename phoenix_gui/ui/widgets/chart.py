@@ -56,23 +56,26 @@ def _recorded(method):
 
 
 class MplCanvas(FigureCanvasQTAgg):
-    """A transparent matplotlib canvas that fits the card background."""
+    """Matplotlib canvas that keeps the card colour and supports fast panning."""
+
+    panPixels = pyqtSignal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
-        """Initialize the MplCanvas instance."""
+        """Initialize the canvas with a themed, expanding figure."""
         self.figure = Figure(figsize=(4.2, 2.6), dpi=100)
         self.figure.patch.set_alpha(0.0)
         super().__init__(self.figure)
         self.setParent(parent)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setMinimumHeight(190)
+        self.setMinimumHeight(140)
         self.axes = self.figure.add_subplot(111)
-        self.axes.patch.set_alpha(1.0)
         self._bg = "#111317"
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
         self._resize_timer.setInterval(40)
         self._resize_timer.timeout.connect(self._apply_size)
+        self._drag_x: int | None = None
+        self._drag_last: int | None = None
 
     def _apply_size(self) -> None:
         """Match the figure to the widget size so nothing is stretched."""
@@ -96,25 +99,41 @@ class MplCanvas(FigureCanvasQTAgg):
         self._apply_size()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
-        """Remember the drag origin for horizontal panning."""
-        self._drag_x = int(event.position().x())
+        """Start a horizontal drag; the window only moves once it is expanded."""
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_x = int(event.position().x())
+            self._drag_last = self._drag_x
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        """Emit pixel deltas while dragging so the panel can shift its window."""
+        if self._drag_last is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            x = int(event.position().x())
+            delta = x - self._drag_last
+            self._drag_last = x
+            if delta:
+                self.panPixels.emit(delta)
+        super().mouseMoveEvent(event)
+
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
-        """Report a horizontal drag to the owning chart panel."""
-        start = getattr(self, "_drag_x", None)
-        if start is not None:
-            delta = int(event.position().x()) - start
-            self._drag_x = None
-            if abs(delta) >= 18:
-                owner = self.parentWidget()
-                if isinstance(owner, ChartPanel):
-                    owner.panRequested.emit(delta)
+        """Finish the drag and let the panel rebase percent mode if needed."""
+        self._drag_x = None
+        self._drag_last = None
+        self.unsetCursor()
+        owner = self.parentWidget()
+        if isinstance(owner, ChartPanel):
+            owner.panFinished()
         super().mouseReleaseEvent(event)
 
     def wheelEvent(self, event) -> None:  # noqa: N802 - Qt API
-        """Forward wheel input to the surrounding page so charts never trap it."""
-        parent = self.parentWidget()
+        """Zoom the expanded chart, otherwise forward the wheel to the page."""
+        owner = self.parentWidget()
+        if isinstance(owner, ChartPanel) and owner.is_expanded():
+            owner.zoom_by(1 if event.angleDelta().y() > 0 else -1)
+            event.accept()
+            return
+        parent = owner
         while parent is not None:
             if isinstance(parent, QAbstractScrollArea):
                 QApplication.sendEvent(parent.viewport(), event)
@@ -128,8 +147,9 @@ class MplCanvas(FigureCanvasQTAgg):
         self._bg = color
         self.figure.set_facecolor(color)
         self.figure.patch.set_alpha(1.0)
-        self.axes.set_facecolor(color)
-        self.axes.patch.set_alpha(1.0)
+        if hasattr(self, "axes") and self.axes is not None:
+            self.axes.set_facecolor(color)
+            self.axes.patch.set_alpha(1.0)
 
     def clear(self) -> None:
         """Remove all axes content but keep the themed background."""
@@ -139,33 +159,6 @@ class MplCanvas(FigureCanvasQTAgg):
         self.axes = self.figure.add_subplot(111)
         self.axes.set_facecolor(self._bg)
         self.axes.patch.set_alpha(1.0)
-        self._bg = "#111317"
-        self._resize_timer = QTimer(self)
-        self._resize_timer.setSingleShot(True)
-        self._resize_timer.setInterval(40)
-        self._resize_timer.timeout.connect(self._apply_size)
-
-    def _apply_size(self) -> None:
-        """Match the figure to the widget size so nothing is stretched."""
-        width = max(40, self.width())
-        height = max(30, self.height())
-        dpi = max(72, int(self.logicalDpiX()))
-        if self.figure.get_dpi() != dpi:
-            self.figure.set_dpi(dpi)
-        self.figure.set_size_inches(width / dpi, height / dpi, forward=False)
-        self.figure.tight_layout(pad=0.45)
-        self.draw_idle()
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
-        """Debounce figure resizing to the widget geometry."""
-        super().resizeEvent(event)
-        self._resize_timer.start()
-
-    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
-        """Make sure the first paint already uses the full widget size."""
-        super().showEvent(event)
-        self._apply_size()
-
 
 class ChartPanel(QFrame):
     """Card with a title and a themed matplotlib chart."""
@@ -226,27 +219,34 @@ class ChartPanel(QFrame):
         layout.addWidget(self.subtitle_label)
         self.controls = QWidget(self)
         controls_layout = QVBoxLayout(self.controls)
-        controls_layout.setContentsMargins(0, 2, 0, 4)
-        controls_layout.setSpacing(6)
+        controls_layout.setContentsMargins(0, 1, 0, 1)
+        controls_layout.setSpacing(4)
         toolbar = QHBoxLayout()
         toolbar.setContentsMargins(0, 0, 0, 0)
-        toolbar.setSpacing(8)
+        toolbar.setSpacing(10)
         self.range_combo = QComboBox(self.controls)
         for days, text in ((30, "30 дней"), (90, "90 дней"), (180, "180 дней"), (365, "365 дней"), (0, "Все данные")):
             self.range_combo.addItem(text, days)
         self.range_combo.setCurrentIndex(0)
-        self.range_combo.setFixedWidth(128)
+        self.range_combo.setFixedWidth(120)
         self.candle_box = QCheckBox("Свечи", self.controls)
         self.candle_box.setChecked(False)
         self.percent_box = QCheckBox("Проценты", self.controls)
         self.volume_box = QCheckBox("Объём", self.controls)
         self.volume_box.setChecked(True)
+        self.reset_button = QPushButton("Сброс", self.controls)
+        self.reset_button.setObjectName("GhostButton")
+        self.reset_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_button.setToolTip("Вернуть последние 30 дней и автомасштаб")
+        self.reset_button.clicked.connect(self.reset_view)
+        self.reset_button.setVisible(False)
         self.metric_counter = QLabel("Метрики 0/5", self.controls)
         self.metric_counter.setObjectName("HintText")
         toolbar.addWidget(self.range_combo)
         toolbar.addWidget(self.candle_box)
         toolbar.addWidget(self.percent_box)
         toolbar.addWidget(self.volume_box)
+        toolbar.addWidget(self.reset_button)
         toolbar.addStretch(1)
         toolbar.addWidget(self.metric_counter)
         controls_layout.addLayout(toolbar)
@@ -258,13 +258,16 @@ class ChartPanel(QFrame):
             button = QPushButton(label, self.controls)
             button.setObjectName("SegmentButton")
             button.setCheckable(True)
-            button.setFixedHeight(30)
+            button.setFixedHeight(24)
+            button.setMinimumWidth(0)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             button.setToolTip(f"Наложить индикатор {label} на график (максимум 5)")
+            button.setStyleSheet("padding: 1px 4px; font-size: 8pt;")
             button.toggled.connect(
                 lambda checked, key=name: self._on_metric_toggled(key, checked)
             )
             self._metric_buttons[name] = button
-            self.metric_grid.addWidget(button, index // 4, index % 4)
+            self.metric_grid.addWidget(button, index // 6, index % 6)
         controls_layout.addLayout(self.metric_grid)
         self.controls.setVisible(False)
         layout.addWidget(self.controls)
@@ -274,7 +277,7 @@ class ChartPanel(QFrame):
         self.percent_box.toggled.connect(self._on_market_control_changed)
         self.volume_box.toggled.connect(self._on_market_control_changed)
         self.candle_box.toggled.connect(self._on_market_control_changed)
-        self.panRequested.connect(self._on_pan)
+        self.canvas.panPixels.connect(self.pan_by_pixels)
 
     def _tr(self, text: str) -> str:
         """Translate chart text through the active catalog."""
@@ -422,14 +425,21 @@ class ChartPanel(QFrame):
         change = (window[-1] - first) / first * 100.0 if first else 0.0
         return (len(window), window[-1], change)
 
+    def is_expanded(self) -> bool:
+        """Return True while the card occupies the whole overview page."""
+        return self._expanded
+
     def set_expanded(self, expanded: bool) -> None:
         """Switch between the compact card and the large in-page chart."""
         self._expanded = bool(expanded)
         self.controls.setVisible(self._expanded and self._advanced)
         self.range_combo.setVisible(not self._expanded)
         self.candle_box.setVisible(self._expanded and self._advanced)
+        self.reset_button.setVisible(self._expanded)
+        self._visible_days = 30 if self._expanded else self._range_days
+        self._window_offset = 0
+        self.canvas.setMinimumHeight(0 if self._expanded else 140)
         if self._expanded:
-            self._visible_days = max(30, self._visible_days)
             self.expand_button.setIcon(icon("minimize", self._muted_color(), 15))
             self.expand_button.setToolTip("Свернуть график")
         else:
@@ -489,22 +499,54 @@ class ChartPanel(QFrame):
             zorder=3,
         )
 
-    def _on_pan(self, delta: int) -> None:
-        """Drag left reveals another week of history."""
-        if not (self._expanded and self._market_data) or delta >= 0:
+    def pan_by_pixels(self, delta: int) -> None:
+        """Shift the visible window by a horizontal drag."""
+        if not (self._expanded and self._market_data):
             return
         total = len(self._market_data[1])
-        if self._visible_days < total:
-            self._visible_days = min(total, self._visible_days + 7)
+        days = min(self._visible_days, total)
+        step = max(1, round(abs(delta) * days / max(1, self.canvas.width())))
+        limit = max(0, total - days)
+        new_offset = self._window_offset + (step if delta > 0 else -step)
+        self._window_offset = max(0, min(limit, new_offset))
+        if self._window_offset >= limit and days < 365:
+            self.moreDataRequested.emit(min(365, days + 14))
+        self._apply_view()
+
+    def pan_finished(self) -> None:
+        """Rebase percent mode after the drag is over."""
+        if self._expanded and self._percent and self._market_data:
             self._redraw_market()
-        if self._visible_days >= total:
-            self.moreDataRequested.emit(self._visible_days + 7)
+
+    def zoom_by(self, direction: int) -> None:
+        """Zoom the window in (direction > 0) or out around the right edge."""
+        if not (self._expanded and self._market_data):
+            return
+        total = len(self._market_data[1])
+        factor = 0.82 if direction > 0 else 1.22
+        self._visible_days = max(5, min(min(365, total), int(self._visible_days * factor)))
+        self._window_offset = min(self._window_offset, max(0, total - self._visible_days))
+        self._apply_view()
+        self.canvas.setFocus()
+
+    def reset_view(self) -> None:
+        """Return to the last 30 days with automatic vertical scaling."""
+        self._visible_days = min(30, len(self._market_data[1])) if self._market_data else 30
+        self._window_offset = 0
+        if self._percent and self._market_data:
+            self._redraw_market()
+        else:
+            self._apply_view()
 
     def _on_market_control_changed(self, *_args) -> None:
         self._range_days = int(self.range_combo.currentData())
         self._percent = self.percent_box.isChecked()
         self._show_volume = self.volume_box.isChecked()
         self._candles = self.candle_box.isChecked()
+        self._window_offset = 0
+        if not self._expanded:
+            total = len(self._market_data[1]) if self._market_data else 0
+            self._visible_days = min(self._range_days or total or 30, total or 30)
         self._redraw_market()
 
     @_recorded
@@ -515,68 +557,78 @@ class ChartPanel(QFrame):
         volumes: Sequence[float],
         accent: str | None = None,
     ) -> None:
-        """Draw the market chart, optionally with overlayed indicators."""
+        """Draw the market chart; panning and zooming reuse these artists."""
         if not prices:
             self.show_message(self._tr("Курс NovaCoin пока недоступен"))
             return
         self._market_data = (list(labels), list(prices), list(volumes))
+        self._window_offset = 0
+        if not self._expanded:
+            total = len(self._market_data[1])
+            self._visible_days = min(self._range_days or total, total)
         self._redraw_market(accent)
 
+    @staticmethod
+    def _clean_series(values: Sequence[float]) -> list[float]:
+        """Forward-fill missing or non-finite samples (the feed has gaps)."""
+        out: list[float] = []
+        last: float | None = None
+        for raw in values:
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                value = float("nan")
+            if value == value and abs(value) != float("inf") and value >= 0.0:
+                last = value
+                out.append(value)
+            else:
+                out.append(last if last is not None else float("nan"))
+        first = next((value for value in out if value == value), None)
+        if first is None:
+            return out
+        return [first if value != value else value for value in out]
+
     def _redraw_market(self, accent: str | None = None) -> None:
+        """Rebuild the artists for the full series; the view is set separately."""
         data = self._market_data
         if not data:
             return
         labels_all, prices_all, volumes_all = data
         accent = accent or self._tokens.get("accent", "#FF8A1F")
-        count = len(prices_all)
-        if self._expanded:
-            count = min(count, max(30, self._visible_days))
-        elif self._range_days:
-            count = min(count, self._range_days)
-        offset = max(0, len(prices_all) - count)
-        labels = list(labels_all)[offset:]
-        prices = list(prices_all)[offset:]
-        volumes = list(volumes_all)[offset:]
-        if len(volumes) < len(prices):
-            volumes = volumes + [0.0] * (len(prices) - len(volumes))
-        def _clean(values, minimum=0.0):
-            out, last = [], None
-            for raw in values:
-                try:
-                    value = float(raw)
-                except (TypeError, ValueError):
-                    value = float("nan")
-                if value == value and abs(value) != float("inf") and value >= minimum:
-                    last = value
-                    out.append(value)
-                else:
-                    out.append(last if last is not None else float("nan"))
-            return out
-
-        prices = _clean(prices, minimum=0.0)
-        volumes = _clean(volumes, minimum=0.0)
-        if sum(1 for v in prices if v == v) < 2:
+        prices = self._clean_series(prices_all)
+        volumes = self._clean_series(volumes_all)
+        total = len(prices)
+        if total < 2:
             self.show_message(self._tr("Недостаточно данных для графика"))
             return
-
-        base = next((float(v) for v in prices if v == v and v > 0), 0.0)
-        percent_mode = bool(self._percent and base)
-        display = (
-            [(v / base - 1.0) * 100.0 for v in prices]
-            if percent_mode
-            else list(prices)
+        if len(volumes) < total:
+            volumes = list(volumes) + [0.0] * (total - len(volumes))
+        self._labels = list(labels_all)
+        self._prices = prices
+        self._volumes = volumes
+        self._visible_days = max(5, min(self._visible_days or 30, total))
+        days = min(self._visible_days, total)
+        end = total - 1 - max(0, self._window_offset)
+        start = max(0, end - days + 1)
+        base = prices[start] if prices[start] > 0 else next(
+            (value for value in prices if value > 0), 0.0
         )
-        low, high = min(display), max(display)
+        self._percent_mode = bool(self._percent and base)
+        if self._percent_mode:
+            self._display = [(value / base - 1.0) * 100.0 for value in prices]
+        else:
+            self._display = list(prices)
+
         self.canvas.clear()
         self._paint_canvas()
         axes = self.canvas.axes
-        x = list(range(len(display)))
+        x = list(range(total))
 
         if self._show_volume and any(volumes):
             volume_axes = axes.twinx()
             volume_axes.bar(
                 x,
-                [max(0.0, float(v)) for v in volumes],
+                [max(0.0, float(value)) for value in volumes],
                 color=self._tokens.get("muted", "#A7B1C2"),
                 width=0.68,
                 alpha=0.10,
@@ -592,33 +644,47 @@ class ChartPanel(QFrame):
                 volume_axes.spines[side].set_visible(False)
 
         if self._candles and self._expanded:
-            self._draw_candles(axes, x, display)
+            self._draw_candles(axes, x, self._display)
         else:
-            axes.plot(x, display, color=accent, linewidth=2.0, zorder=4)
+            axes.plot(x, self._display, color=accent, linewidth=1.9, zorder=4)
             axes.fill_between(
-                x, display, min(display) * 0.999, color=accent, alpha=0.08, zorder=2
+                x,
+                self._display,
+                min(self._display) * 0.999,
+                color=accent,
+                alpha=0.08,
+                zorder=2,
             )
-            axes.scatter([x[-1]], [display[-1]], color=accent, s=18, zorder=5,
-                         edgecolors=self._card_color(), linewidths=1.2)
+            axes.scatter(
+                [x[-1]],
+                [self._display[-1]],
+                color=accent,
+                s=16,
+                zorder=5,
+                edgecolors=self._card_color(),
+                linewidths=1.1,
+            )
 
         if self._expanded:
             self._overlay_indicators(
-                axes, x, prices_all, volumes_all, offset, base, percent_mode, low, high
+                axes,
+                x,
+                prices,
+                volumes,
+                0,
+                base,
+                self._percent_mode,
+                min(self._display),
+                max(self._display),
             )
 
-        axes.set_xlim(0, max(1, len(display) - 1))
         axes.tick_params(axis="x", labelbottom=True, pad=3)
         self._style_axes(axes)
-        self._set_x_labels(axes, labels)
-
         from matplotlib.ticker import FuncFormatter, MaxNLocator
 
-        if self._expanded:
-            label = "%" if percent_mode else "USD"
-            axes.set_ylabel(label, color=self._muted_color(), fontsize=8, labelpad=6)
-        else:
-            axes.set_ylabel("")
-        if percent_mode:
+        label = "%" if self._percent_mode else "USD"
+        axes.set_ylabel(label, color=self._muted_color(), fontsize=8, labelpad=6)
+        if self._percent_mode:
             axes.yaxis.set_major_formatter(FuncFormatter(lambda v, _p: f"{v:+.1f}%"))
         else:
             axes.yaxis.set_major_formatter(
@@ -626,14 +692,44 @@ class ChartPanel(QFrame):
             )
         axes.yaxis.set_major_locator(MaxNLocator(4))
         axes.tick_params(axis="y", labelsize=8, colors=self._muted_color())
-        axes.margins(y=0.0)
-        span = (high - low) or (abs(high) * 0.02) or 1.0
-        axes.set_ylim(low - 0.012 * span, high + 0.012 * span)
+        self._apply_view()
         layout_key = (len(self._metrics), self.canvas.width(), self.canvas.height())
         if getattr(self, "_layout_key", None) != layout_key:
             self.canvas.figure.tight_layout(pad=0.45)
             self._layout_key = layout_key
         self.canvas.draw_idle()
+
+    def _apply_view(self) -> None:
+        """Apply the current window to the existing artists (cheap pan/zoom)."""
+        display = getattr(self, "_display", None)
+        if not display:
+            return
+        total = len(display)
+        days = max(5, min(self._visible_days, total))
+        end = total - 1 - max(0, self._window_offset)
+        start = max(0, end - days + 1)
+        axes = self.canvas.axes
+        axes.set_xlim(start - 0.3, end + 0.3)
+        window = display[start : end + 1]
+        low, high = min(window), max(window)
+        span = (high - low) or (abs(high) * 0.02) or 1.0
+        axes.set_ylim(low - 0.012 * span, high + 0.012 * span)
+        self._apply_x_ticks(start, end)
+
+    def _apply_x_ticks(self, start: int, end: int) -> None:
+        """Label the visible window with real dates."""
+        count = end - start + 1
+        ticks = 4 if self._expanded else 3
+        positions = sorted(
+            {start + round(index * (count - 1) / ticks) for index in range(ticks + 1)}
+        )
+        labels = getattr(self, "_labels", [])
+        texts = [
+            labels[index] if 0 <= index < len(labels) else "" for index in positions
+        ]
+        axes = self.canvas.axes
+        axes.set_xticks(positions)
+        axes.set_xticklabels(texts, fontsize=7, color=self._muted_color())
 
     _INDICATOR_STYLE = {
         "MA": ("#FFB066", "-"),
@@ -967,6 +1063,7 @@ class Sparkline(QWidget):
         """Initialize the Sparkline instance."""
         super().__init__(parent)
         self._values: list[float] = []
+        self._flat = True
         self._color = QColor(color)
         self.setMinimumHeight(34)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)

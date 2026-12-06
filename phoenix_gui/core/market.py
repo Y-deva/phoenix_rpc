@@ -195,6 +195,13 @@ class MarketClient:
             self._memo_series = series
         return series
 
+    def is_fresh(self, max_age_minutes: float = 10.0) -> bool:
+        """Return True when the on-disk snapshot is recent enough to reuse."""
+        cached = self.load_cached()
+        if cached is None or not cached.has_data:
+            return False
+        return (not cached.stale) and cached.age_minutes <= max_age_minutes
+
     def refresh(self, days: int = 30) -> MarketSeries:
         """Fetch fresh data and persist it, falling back to the cache.
 
@@ -285,7 +292,7 @@ class MarketClient:
     def fetch(self, days: int = 30) -> MarketSeries:
         """Download daily candles from CoinPaprika."""
         days = max(7, min(365, int(days)))
-        end = datetime.now(timezone.utc).date()
+        end = date.today()
         start = end - timedelta(days=days - 1)
         url = f"{COINPAPRIKA_BASE}/tickers/{COIN_ID}/historical"
         params = {"start": start.isoformat(), "interval": "1d"}
