@@ -55,9 +55,9 @@ def test_n_pattern_shape():
 
 def test_pre_rendered_coin_asset_loads():
     frames = load_coin_frames()
-    assert len(frames) == 48
-    assert len(frames[0]) == 70
-    assert all(len(line) == 140 for line in frames[0])
+    assert len(frames) == 72
+    assert len(frames[0]) == 84
+    assert all(len(line) == 168 for line in frames[0])
     joined = "".join(frames[0])
     assert set(joined) <= ASSET_CHARS
     # The metal highlight sweeps across the surface, so scan a few frames for

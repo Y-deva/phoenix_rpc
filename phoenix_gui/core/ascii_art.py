@@ -115,7 +115,7 @@ def load_coin_frames(path: str | Path | None = None) -> tuple[tuple[str, ...], .
         columns, rows, count = (int(part) for part in header[1:])
     except ValueError:
         return ()
-    if not (8 <= columns <= 240 and 8 <= rows <= 160 and 1 <= count <= 360):
+    if not (8 <= columns <= 240 and 8 <= rows <= 160 and 1 <= count <= 2000):
         return ()
     frames: list[tuple[str, ...]] = []
     current: list[str] | None = None

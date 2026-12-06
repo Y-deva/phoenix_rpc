@@ -732,16 +732,23 @@ def _schematic_pieces() -> list[tuple[float, float, float, float]]:
         (-0.51, 0.29, 0.34, 0.60),
         (-0.62, 0.19, 0.23, 0.62),
     )
-    height = 0.100
-    gap = 0.055
+    # 15% vertical squeeze (uniform: every piece and gap shrinks together),
+    # and the horizontal gap is set equal to the vertical one.
+    squeeze = 0.85
+    height = 0.100 * squeeze
+    gap = 0.055 * squeeze
     step = height + gap
     top = (len(rows) * height + (len(rows) - 1) * gap) * 0.5
     pieces: list[tuple[float, float, float, float]] = []
     for index, (left0, left1, right0, right1) in enumerate(rows):
-        y = top - height * 0.5 - index * step
+        y = (top - height * 0.5 - index * step)
         pieces.append(((left0 + left1) * 0.5, y, (left1 - left0) * 0.5, height * 0.5))
         if right0 is not None:
-            pieces.append(((right0 + right1) * 0.5, y, (right1 - right0) * 0.5, height * 0.5))
+            # Keep the right bar's length, but snap its left edge to exactly
+            # one gap after the left bar so every gap in the logotype matches.
+            width = right1 - right0
+            start = left1 + gap
+            pieces.append((start + width * 0.5, y, width * 0.5, height * 0.5))
     return pieces
 
 
@@ -839,7 +846,7 @@ def _render_schematic_frame(angle_deg: float, size: int) -> np.ndarray:
     ndotl = np.clip(normal @ light, 0.0, 1.0)
     ndoth = np.clip(normal @ half_v, 0.0, 1.0)
     ndotv = np.clip(normal @ view, 0.0, 1.0)
-    colour = 0.14 + 0.50 * ndotl + 0.95 * ndoth**24 + 0.35 * (1.0 - ndotv) ** 3
+    colour = 0.05 + 0.30 * ndotl + 1.60 * ndoth**20 + 0.55 * (1.0 - ndotv) ** 3
     colour = np.clip(colour, 0.0, 1.0) * hit
 
     out = np.zeros((size * size, 4), dtype=float)

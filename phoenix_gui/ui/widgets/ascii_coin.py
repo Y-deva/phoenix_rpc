@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import QWidget
 from phoenix_gui.core.ascii_art import build_frames, load_coin_frames
 
 LOOP_MS = 26_000          # one full 3-axis revolution, independent of the tick rate
-MAX_FPS = 60.0            # never repaint faster than this even on 144 Hz screens
+MAX_FPS = 165.0            # never repaint faster than this even on 144 Hz screens
 MIN_FPS = 30.0            # keep motion smooth on 30 Hz panels
 MAX_FONT_PX = 20
 MIN_FONT_PX = 5
@@ -222,7 +222,7 @@ class AsciiCoin(QWidget):
         if self._half_blocks:
             line_height = metrics.height()
         else:
-            line_height = max(size + 1, int(round(advance * 2)))
+            line_height = max(size + 1, int(round(advance * 1.7)))
         text_width = advance * columns
         text_height = line_height * rows
         scale = min(width / text_width, height / text_height, 1.0) if text_width and text_height else 0.0
