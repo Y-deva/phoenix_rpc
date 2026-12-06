@@ -109,13 +109,6 @@ class SendPage(ScrollPage):
         self.body.addLayout(columns, 1)
         self.body.addWidget(self._build_parameters_card())
         self.body.addStretch(1)
-        self.protect(
-            self.available_pill,
-            self.summary_amount.value_label,
-            self.summary_change.value_label,
-            self.summary_inputs.value_label,
-            self.coin_table.viewport(),
-        )
 
         self._switch_mode("simple")
 

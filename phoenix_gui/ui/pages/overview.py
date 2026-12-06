@@ -124,26 +124,6 @@ class OverviewPage(ScrollPage):
         self.recent_card = self._build_recent()
         self.body.addWidget(self.recent_card)
         self._market_expanded = False
-        self.protect(
-            self.balance_label,
-            self.hero_caption,
-            self.hero_spark,
-            self.pending_card.value_label,
-            self.pending_card.caption_label,
-            self.immature_card.value_label,
-            self.immature_card.caption_label,
-            self.addresses_card.value_label,
-            self.addresses_card.caption_label,
-            self.utxo_card.value_label,
-            self.utxo_card.caption_label,
-            self.history_chart.canvas,
-            self.activity_chart.canvas,
-            self.distribution_chart.canvas,
-        )
-        if self.context.privacy is not None:
-            self.context.privacy.exclude(self.market_chart, self.network_card)
-            self.context.privacy.changed.connect(self._on_privacy_changed)
-            self._sync_privacy_button()
 
     def _build_hero(self) -> Card:
         """Build the primary balance card."""
@@ -167,19 +147,15 @@ class OverviewPage(ScrollPage):
         balance_row.setContentsMargins(0, 0, 0, 0)
         balance_row.setSpacing(8)
         balance_row.addWidget(self.balance_label, 1)
-        self.privacy_button = IconButton(
-            "eye",
-            self.tokens.get("muted", "#A7B1C2"),
-            self.tr_text("Скрыть баланс"),
-            30,
-        )
-        self.privacy_button.clicked.connect(self._toggle_privacy)
-        balance_row.addWidget(self.privacy_button, 0, Qt.AlignmentFlag.AlignTop)
         card.add_layout(balance_row)
         self.hero_caption = QLabel("Подтвержденные и готовые к трате входы")
         self.hero_caption.setObjectName("Muted")
         self.hero_caption.setWordWrap(True)
         card.add(self.hero_caption)
+        self.market_note = QLabel("Курс: нет данных")
+        self.market_note.setObjectName("HintText")
+        self.market_note.setWordWrap(True)
+        card.add(self.market_note)
         self.hero_spark = Sparkline(color=self.tokens.get("accent", "#E6EAF0"))
         self.hero_spark.setToolTip("Динамика общего баланса за последние 14 дней")
         card.add(self.hero_spark)
@@ -347,28 +323,6 @@ class OverviewPage(ScrollPage):
     # ------------------------------------------------------------------
     # Privacy
     # ------------------------------------------------------------------
-    def _toggle_privacy(self) -> None:
-        """Toggle the global privacy mode from the balance card."""
-        if self.context.privacy is not None:
-            self.context.privacy.toggle()
-
-    def _on_privacy_changed(self, hidden: bool) -> None:
-        """Reflect the global privacy state on the eye button."""
-        self._sync_privacy_button()
-
-    def _sync_privacy_button(self) -> None:
-        """Update the eye icon and tooltip to match the current state."""
-        if not hasattr(self, "privacy_button"):
-            return
-        hidden = bool(self.context.privacy and self.context.privacy.hidden)
-        self.privacy_button.set_icon_name("eye-off" if hidden else "eye")
-        self.privacy_button.setToolTip(
-            self.tr_text("Показать баланс" if hidden else "Скрыть баланс")
-        )
-
-    # ------------------------------------------------------------------
-    # Data loading
-    # ------------------------------------------------------------------
     def refresh(self) -> None:
         """Load balances, chain state and the local balance history."""
         if not self.begin_refresh():
@@ -480,10 +434,12 @@ class OverviewPage(ScrollPage):
             series = []
         self._history_points = series
         if len(series) < 2:
+            self.history_chart.set_compact(True)
             self.history_chart.show_message(
                 self.tr_text("История начнет накапливаться после первых обновлений")
             )
             return
+        self.history_chart.set_compact(False)
         self.history_chart.plot_balance_history(
             [day.strftime("%d.%m") for day, _value in series],
             [value for _day, value in series],
@@ -546,6 +502,13 @@ class OverviewPage(ScrollPage):
         stamp = series.fetched_at.astimezone().strftime("%d.%m %H:%M")
         state = "кэш" if series.stale else series.source
         self.market_chart.set_subtitle(f"Цена и объём, USD · {state} · {stamp}")
+        prices = [value for value in series.prices if value > 0]
+        if prices:
+            first = prices[0]
+            change = (prices[-1] - first) / first * 100.0 if first else 0.0
+            self.market_note.setText(
+                f"NVC ≈ ${prices[-1]:.6f} · {change:+.1f}% за период · {state}"
+            )
 
     def _toggle_market_expanded(self) -> None:
         """Expand the chart inside the page instead of opening a dialog."""
@@ -584,6 +547,7 @@ class OverviewPage(ScrollPage):
                 self.tr_text("Курс недоступен: нет связи с сервисом котировок")
             )
             self.market_chart.set_subtitle("Цена и объём, USD · нет данных")
+            self.market_note.setText("Курс: нет данных")
 
     def _on_market_done(self) -> None:
         """Release the market refresh guard."""
@@ -635,7 +599,6 @@ class OverviewPage(ScrollPage):
                 translations=self.context.translations,
             )
             row.clicked.connect(self.transactionSelected.emit)
-            self.protect(row.amount_label)
             self.recent_layout.addWidget(row)
 
     def _render_activity(self) -> None:

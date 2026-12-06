@@ -129,20 +129,6 @@ class AnalyticsPage(ScrollPage):
         insight.add_layout(insight_row)
         self.body.addWidget(insight)
         self.add_stretch()
-        self.protect(
-            self.balance_card.value_label,
-            self.balance_card.caption_label,
-            self.received_card.value_label,
-            self.received_card.caption_label,
-            self.sent_card.value_label,
-            self.sent_card.caption_label,
-            self.activity_chart.canvas,
-            self.flow_chart.canvas,
-            self.distribution_chart.canvas,
-            self.addresses_chart.canvas,
-            self.insight_pill,
-            self.insight_label,
-        )
 
     def refresh(self) -> None:
         """Reload history and balance used by all charts."""

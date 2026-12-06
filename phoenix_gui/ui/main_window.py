@@ -46,7 +46,6 @@ from .dialogs.shortcuts import ShortcutsDialog
 from .dialogs.tx_details import TxDetailsDialog
 from .pages.analytics import AnalyticsPage
 from .pages.base import PageContext
-from .widgets.privacy import PrivacyManager
 from .pages.coins import CoinsPage
 from .pages.console import ConsolePage
 from .pages.overview import OverviewPage
@@ -111,7 +110,6 @@ class MainWindow(QMainWindow):
         self.themes = themes
         self.demo = demo
         self.translations = TranslationManager(settings, self)
-        self.privacy = PrivacyManager(settings, self)
         profile_dir = settings.path.parent
         try:
             self.history = BalanceHistoryStore(profile_dir / "balance_history.db")
@@ -128,7 +126,6 @@ class MainWindow(QMainWindow):
             themes=themes,
             config=project,
             translations=self.translations,
-            privacy=self.privacy,
             history=self.history,
             market=self.market,
             vault=self.vault,
@@ -148,11 +145,6 @@ class MainWindow(QMainWindow):
         self._motion = Motion(settings, self)
         self._build_shell()
         self._build_pages()
-        self.privacy.set_tokens(self.themes.tokens)
-        self.privacy.install_root(self)
-        self._clipboard = QApplication.clipboard()
-        if self._clipboard is not None:
-            self._clipboard.dataChanged.connect(self._on_clipboard_changed)
         self._build_lock_overlay()
         self._build_daemon()
         self._bind_shortcuts()
@@ -460,7 +452,6 @@ class MainWindow(QMainWindow):
         overlay = getattr(self, "lock_overlay", None)
         if overlay is None:
             return
-        self.privacy.set_hidden(True)
         overlay.setGeometry(self.backdrop.rect())
         overlay.reset()
         overlay.show()
@@ -505,7 +496,6 @@ class MainWindow(QMainWindow):
         self.settings.set("behavior/last_page", page_id)
         self._update_nav_icons()
         page.activate()
-        self.privacy.refresh_targets()
         if self._motion is not None:
             self._motion.page_in(page)
         if self.translations.language != SOURCE_LANGUAGE:
@@ -855,11 +845,6 @@ class MainWindow(QMainWindow):
             self._maybe_start_daemon()
         elif key == "security/auto_lock_minutes":
             self._last_activity = time.monotonic()
-        elif key == "privacy/screenshot_protection":
-            self._apply_capture_protection()
-        elif key == "privacy/auto_hide" and not self.settings.privacy_auto_hide:
-            if not self.settings.get("privacy/hidden", False):
-                self.privacy.set_hidden(False)
 
     def _periodic_refresh(self) -> None:
         """Refresh the active page and reconnect if needed."""
@@ -900,7 +885,6 @@ class MainWindow(QMainWindow):
         """Recolor icons, brand mark and page-specific details."""
         self.setWindowIcon(app_icon(theme))
         self.brand_label.setPixmap(brand_mark(theme, 38))
-        self.privacy.set_tokens(theme.tokens)
         self.ascii_coin.set_tokens(theme.tokens)
         self.ascii_coin.set_mono_family(self.themes.mono_family)
         muted = theme.color("muted")
@@ -935,7 +919,7 @@ class MainWindow(QMainWindow):
     # Privacy and wallet lock
     # ------------------------------------------------------------------
     def eventFilter(self, obj: Any, event: Any) -> bool:  # noqa: N802 - Qt API
-        """Track activity, protect on focus loss and catch PrintScreen."""
+        """Track activity and run the idle auto-lock check."""
         event_type = event.type()
         if event_type in (
             QEvent.Type.MouseButtonPress,
@@ -946,16 +930,7 @@ class MainWindow(QMainWindow):
         ):
             self._last_activity = time.monotonic()
         if event_type == QEvent.Type.ApplicationDeactivate:
-            if self.settings.privacy_auto_hide:
-                self.privacy.set_hidden(True)
             self._check_auto_lock()
-        elif (
-            event_type == QEvent.Type.KeyPress
-            and event.key() == Qt.Key.Key_Print
-        ):
-            self._shield_from_screenshot()
-            event.accept()
-            return True
         return super().eventFilter(obj, event)
 
     def _apply_capture_protection(self) -> None:
@@ -965,27 +940,7 @@ class MainWindow(QMainWindow):
         except RuntimeError:  # window handle not available yet
             QTimer.singleShot(250, self._apply_capture_protection)
             return
-        if self.settings.screenshot_protection:
-            set_capture_exclusion(handle)
-        else:
-            clear_capture_exclusion(handle)
-
-    def _shield_from_screenshot(self) -> None:
-        """Mask sensitive data without hiding or blurring the window."""
-        if not self.settings.screenshot_protection:
-            return
-        self.privacy.shield()
-
-    def _on_clipboard_changed(self) -> None:
-        """Treat a copied image as a screenshot attempt."""
-        if not self.settings.screenshot_protection:
-            return
-        clipboard = QApplication.clipboard()
-        if clipboard is None:
-            return
-        mime = clipboard.mimeData()
-        if mime is not None and mime.hasImage():
-            self._shield_from_screenshot()
+        set_capture_exclusion(handle)
 
     def _setup_auto_lock(self) -> None:
         """Check idle time periodically while the vault is unlocked."""

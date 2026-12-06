@@ -38,76 +38,18 @@ if TYPE_CHECKING:
     from ...i18n import TranslationManager
 
 
-def mask_numeric_artists(figure, tokens: dict[str, str]) -> None:
-    """Replace numeric tick/legend/annotation texts with rounded blocks.
-
-    The chart geometry stays visible; only values are covered, which is what
-    privacy mode needs on a graph.
-    """
-    canvas = figure.canvas
-    canvas.draw()
-    renderer = canvas.get_renderer()
-    artists = []
-    for axes in figure.axes:
-        for label in axes.get_xticklabels() + axes.get_yticklabels():
-            if label.get_visible() and _has_digits(label.get_text()):
-                artists.append(label)
-        for text in axes.texts:
-            if text.get_visible() and _has_digits(text.get_text()):
-                artists.append(text)
-        legend = axes.get_legend()
-        if legend is not None:
-            for text in legend.get_texts():
-                if text.get_visible() and _has_digits(text.get_text()):
-                    artists.append(text)
-    covered = []
-    for artist in artists:
-        try:
-            bbox = artist.get_window_extent(renderer)
-        except Exception:  # noqa: BLE001 - matplotlib artist quirks
-            continue
-        if bbox.width <= 0 or bbox.height <= 0:
-            continue
-        covered.append((bbox.x0, bbox.y0, bbox.width, bbox.height))
-        artist.set_visible(False)
-    if not covered:
-        return
-    width = float(figure.bbox.width)
-    height = float(figure.bbox.height)
-    fill = tokens.get("surface_alt", "#15181D")
-    border = tokens.get("border", "#22262D")
-    for x0, y0, box_width, box_height in covered:
-        patch = FancyBboxPatch(
-            (x0 / width, y0 / height),
-            box_width / width,
-            box_height / height,
-            boxstyle="round,pad=0.0008,rounding_size=0.0025",
-            transform=figure.transFigure,
-            facecolor=fill,
-            edgecolor=border,
-            linewidth=0.6,
-            zorder=1000,
-            clip_on=False,
-        )
-        figure.patches.append(patch)
-    canvas.draw_idle()
-
-
 def _has_digits(text: str) -> bool:
     """Return whether a text contains any digit."""
     return any(character.isdigit() for character in str(text))
 
 
 def _recorded(method):
-    """Remember the last plot call so privacy toggles can replay it."""
+    """Remember the last plot call so a theme change can replay it."""
 
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
         self._last = (method.__name__, args, kwargs)
-        result = method(self, *args, **kwargs)
-        if self._private:
-            mask_numeric_artists(self.canvas.figure, self._tokens)
-        return result
+        return method(self, *args, **kwargs)
 
     return wrapper
 
@@ -139,12 +81,6 @@ class MplCanvas(FigureCanvasQTAgg):
             parent = parent.parentWidget()
         event.ignore()
 
-    def set_private_mode(self, hidden: bool) -> None:
-        """Forward privacy state to the owning ChartPanel."""
-        parent = self.parentWidget()
-        if isinstance(parent, ChartPanel):
-            parent.set_private_mode(hidden)
-
     def clear(self) -> None:
         """Remove all axes content."""
         self.figure.clear()
@@ -171,7 +107,6 @@ class ChartPanel(QFrame):
         self._title = title
         self._subtitle = subtitle
         self._tokens: dict[str, str] = {}
-        self._private = False
         self._last: tuple[str, tuple, dict] | None = None
         self._expandable = False
         self._advanced = False
@@ -272,18 +207,9 @@ class ChartPanel(QFrame):
         if self._expandable:
             self.expand_button.setIcon(icon("maximize", self._muted_color(), 15))
 
-    def set_private_mode(self, hidden: bool) -> None:
-        """Hide only numeric labels on the chart while privacy mode is on."""
-        hidden = bool(hidden)
-        if hidden == self._private:
-            return
-        self._private = hidden
-        if self._last is not None:
-            name, args, kwargs = self._last
-            self._last = None
-            getattr(self, name)(*args, **kwargs)
-        elif hidden:
-            mask_numeric_artists(self.canvas.figure, self._tokens)
+    def set_compact(self, compact: bool) -> None:
+        """Collapse the canvas when there is nothing to draw yet."""
+        self.canvas.setMinimumHeight(130 if compact else 190)
 
     def set_subtitle(self, text: str) -> None:
         """Update the caption below the title."""
@@ -516,9 +442,6 @@ class ChartPanel(QFrame):
                 text.set_color(self._muted_color())
         self.canvas.figure.tight_layout(pad=0.6)
         self.canvas.draw_idle()
-        if self._private:
-            mask_numeric_artists(self.canvas.figure, self._tokens)
-
     def _overlay_indicators(self, axes, x, prices, volumes, unit: str) -> None:
         if not self._metrics:
             return
@@ -800,10 +723,6 @@ class Sparkline(QWidget):
         self._color = QColor(color)
         self.setMinimumHeight(34)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-    def set_private_mode(self, hidden: bool) -> None:
-        """A sparkline has no numeric labels; keep its geometry visible."""
-        self._private = bool(hidden)
 
     def set_values(self, values: Iterable[float], color: str | None = None) -> None:
         """Replace the series and repaint."""

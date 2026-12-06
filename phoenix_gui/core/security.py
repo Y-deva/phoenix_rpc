@@ -549,7 +549,7 @@ def set_capture_exclusion(handle: int) -> bool:
     because it makes the protection visible and works on older builds.
 
     Returns ``False`` on non-Windows systems or when the call is denied, so
-    the caller can fall back to the in-app privacy shield.
+    the caller can fall back to an in-app visual guard.
     """
     return _set_display_affinity(handle, WDA_MONITOR)
 

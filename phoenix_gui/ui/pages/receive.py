@@ -214,12 +214,6 @@ class ReceivePage(ScrollPage):
         self.footer.setObjectName("HintText")
         self.footer.setWordWrap(True)
         card.add(self.footer)
-        self.protect(
-            self.balance_row.value_label,
-            self.utxo_row.value_label,
-            self.tx_row.value_label,
-            self.table.viewport(),
-        )
         return card
 
     def refresh(self) -> None:

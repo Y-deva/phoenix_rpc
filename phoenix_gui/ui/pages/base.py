@@ -13,7 +13,6 @@ from ...core.errors import humanize_error
 from ...i18n import TranslationManager
 from ...settings import Settings
 from ...rpc.service import WalletService
-from ..widgets.privacy import PrivacyManager
 from ..widgets.theme import ThemeManager
 
 
@@ -26,7 +25,6 @@ class PageContext:
     themes: ThemeManager
     config: ProjectConfig
     translations: TranslationManager | None = None
-    privacy: PrivacyManager | None = None
     history: Any = None
     market: Any = None
     vault: Any = None
@@ -64,10 +62,6 @@ class BasePage(QWidget):
             return text
         return self.context.translations.tr(text)
 
-    def protect(self, *widgets, radius: float = 13.0) -> None:
-        """Register statistics widgets with the global privacy manager."""
-        if self.context.privacy is not None:
-            self.context.privacy.register(*widgets, radius=radius)
 
     @property
     def tokens(self) -> dict[str, str]:

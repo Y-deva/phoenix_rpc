@@ -37,9 +37,6 @@ DEFAULTS: dict[str, Any] = {
     "appearance/density": "comfortable",
     "appearance/font_scale": 100,
     "appearance/ascii_coin": True,
-    "privacy/hidden": False,
-    "privacy/auto_hide": True,
-    "privacy/screenshot_protection": True,
     "security/auto_lock_minutes": 15,
     "behavior/refresh_seconds": 20,
     "behavior/chart_days": 30,
@@ -501,26 +498,6 @@ class Settings(QObject):
     def ascii_coin(self, value: bool) -> None:
         """Enable or disable the ASCII coin backdrop."""
         self.set("appearance/ascii_coin", bool(value))
-
-    @property
-    def privacy_auto_hide(self) -> bool:
-        """Return whether sensitive data hides when the window loses focus."""
-        return bool(self.get("privacy/auto_hide"))
-
-    @privacy_auto_hide.setter
-    def privacy_auto_hide(self, value: bool) -> None:
-        """Set the privacy/auto_hide value."""
-        self.set("privacy/auto_hide", bool(value))
-
-    @property
-    def screenshot_protection(self) -> bool:
-        """Return whether data is masked while a screenshot is taken."""
-        return bool(self.get("privacy/screenshot_protection"))
-
-    @screenshot_protection.setter
-    def screenshot_protection(self, value: bool) -> None:
-        """Set the privacy/screenshot_protection value."""
-        self.set("privacy/screenshot_protection", bool(value))
 
     @property
     def auto_lock_minutes(self) -> int:

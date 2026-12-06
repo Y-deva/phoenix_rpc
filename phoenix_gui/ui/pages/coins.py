@@ -151,12 +151,6 @@ class CoinsPage(BasePage):
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context_menu)
         root.addWidget(self.table, 1)
-        self.protect(
-            self.available_pill,
-            self.selected_pill,
-            self.count_pill,
-            self.table.viewport(),
-        )
 
         self.footer = QLabel("")
         self.footer.setObjectName("Muted")

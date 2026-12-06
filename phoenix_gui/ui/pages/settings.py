@@ -56,7 +56,7 @@ VERBOSITY_HINTS = {
 
 
 class SettingsPage(ScrollPage):
-    """Configure appearance, privacy, daemon and connection."""
+    """Configure appearance, security, daemon and connection."""
 
     page_id = "settings"
     page_title = "Настройки"
@@ -124,12 +124,7 @@ class SettingsPage(ScrollPage):
             self.theme_combo.addItem(THEMES[key].name, key)
         self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         self.theme_combo.setToolTip("Выберите базовую цветовую схему интерфейса")
-        self.theme_preview = QLabel()
-        self.theme_preview.setObjectName("ThemePreview")
-        self.theme_preview.setFixedSize(220, 58)
-        self.theme_preview.setToolTip("Предпросмотр выбранной темы и цветов")
         theme_row.addWidget(self.theme_combo, 1)
-        theme_row.addWidget(self.theme_preview)
         form.addRow("Тема", theme_row)
 
         colors = QGridLayout()
@@ -654,8 +649,6 @@ class SettingsPage(ScrollPage):
         elif key == "daemon/datadir":
             self.datadir_field.set_path(str(value))
         elif key in (
-            "privacy/auto_hide",
-            "privacy/screenshot_protection",
             "appearance/ascii_coin",
             "security/auto_lock_minutes",
             "security/vault",
@@ -664,32 +657,11 @@ class SettingsPage(ScrollPage):
 
 
     def _build_security(self) -> None:
-        """Privacy switches, screenshot masking and the local vault."""
+        """Idle locking and the encrypted local vault."""
         _card, form = self._section(
-            "Приватность и безопасность",
-            "Скрытие данных, блокировка по простою и шифрование локальных секретов",
+            "Безопасность",
+            "Блокировка по простою и шифрование локальных секретов",
         )
-        self.auto_hide_box = QCheckBox("Скрывать балансы при потере фокуса окна")
-        self.auto_hide_box.setToolTip(
-            "Размывает суммы, адреса и графики, когда приложение теряет фокус"
-        )
-        self.auto_hide_box.toggled.connect(
-            lambda checked: self.settings.set("privacy/auto_hide", bool(checked))
-        )
-        form.addRow(self.auto_hide_box)
-
-        self.screenshot_box = QCheckBox("Скрывать данные при скриншоте")
-        self.screenshot_box.setToolTip(
-            "При нажатии PrintScreen и при копировании изображения в буфер обмена "
-            "чувствительные данные мгновенно заменяются заглушками"
-        )
-        self.screenshot_box.toggled.connect(
-            lambda checked: self.settings.set(
-                "privacy/screenshot_protection", bool(checked)
-            )
-        )
-        form.addRow(self.screenshot_box)
-
         integrity_row = QHBoxLayout()
         integrity_row.setSpacing(8)
         self.integrity_status = QLabel("Проверка еще не выполнялась")
@@ -785,9 +757,7 @@ class SettingsPage(ScrollPage):
         self._security_form = form
 
     def _sync_security(self) -> None:
-        """Show current privacy, animation and vault state."""
-        self.auto_hide_box.setChecked(self.settings.privacy_auto_hide)
-        self.screenshot_box.setChecked(self.settings.screenshot_protection)
+        """Show current animation and vault state."""
         self.ascii_box.setChecked(self.settings.ascii_coin)
         self.lock_minutes_spin.setValue(self.settings.auto_lock_minutes)
         configured = self.settings.vault_configured
@@ -973,8 +943,8 @@ class SettingsPage(ScrollPage):
             self.color_warning.hide()
 
     def _update_theme_preview(self) -> None:
-        """Render a small color preview for the staged theme."""
-        self.theme_preview.setPixmap(self._theme_pixmap(self._draft_theme()))
+        """Theme preview was removed; the combo already shows the active preset."""
+        return
 
     def _theme_pixmap(self, theme: Theme) -> QPixmap:
         """Draw a compact theme preview card."""

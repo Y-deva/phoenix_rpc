@@ -174,12 +174,6 @@ class TransactionsPage(BasePage):
         self.footer = QLabel("")
         self.footer.setObjectName("Muted")
         root.addWidget(self.footer)
-        self.protect(
-            self.received_pill,
-            self.sent_pill,
-            self.count_pill,
-            self.table.viewport(),
-        )
 
         QShortcut(QKeySequence("Ctrl+E"), self, activated=self._export_csv)
 

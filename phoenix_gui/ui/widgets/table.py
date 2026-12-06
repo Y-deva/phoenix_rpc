@@ -184,8 +184,6 @@ class SortableTable(QTableWidget):
         self._empty.hide()
         self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
         self._private = False
-        self._privacy_mask = _TableCellMask(self)
-        self._privacy_mask.hide()
         self._build(columns)
         self._configure()
 
@@ -228,18 +226,6 @@ class SortableTable(QTableWidget):
         header = self.horizontalHeader()
         if isinstance(header, SortHeaderView):
             header.set_arrow_color(color)
-
-    def set_private_mode(self, hidden: bool) -> None:
-        """Cover only numeric cells, leaving the table structure visible."""
-        self._private = bool(hidden)
-        self._privacy_mask.setVisible(self._private)
-        if self._private:
-            self._privacy_mask.raise_()
-            self._privacy_mask.update()
-
-    def set_privacy_tokens(self, tokens: dict[str, str]) -> None:
-        """Recolor privacy blocks for the active theme."""
-        self._privacy_mask.set_tokens(tokens)
 
     def set_empty_message(
         self, title: str, description: str = "", icon_name: str = "info"

@@ -1,4 +1,4 @@
-"""Full-window privacy lock shown while the encrypted vault is locked."""
+"""Full-window lock screen shown while the encrypted vault is locked."""
 
 from __future__ import annotations
 
