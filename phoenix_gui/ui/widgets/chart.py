@@ -13,7 +13,7 @@ matplotlib.use("QtAgg")
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
 from matplotlib.patches import FancyBboxPatch  # noqa: E402
-from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal  # noqa: E402
+from PyQt6.QtCore import QPointF, QRectF, QTimer, Qt, pyqtSignal  # noqa: E402
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
     QAbstractScrollArea,
@@ -64,12 +64,35 @@ class MplCanvas(FigureCanvasQTAgg):
         self.figure.patch.set_alpha(0.0)
         super().__init__(self.figure)
         self.setParent(parent)
-        self.setStyleSheet("background: transparent;")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setMinimumHeight(190)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.axes = self.figure.add_subplot(111)
-        self.axes.patch.set_alpha(0.0)
+        self.axes.patch.set_alpha(1.0)
+        self._resize_timer = QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.setInterval(40)
+        self._resize_timer.timeout.connect(self._apply_size)
+
+    def _apply_size(self) -> None:
+        """Match the figure to the widget size so nothing is stretched."""
+        width = max(40, self.width())
+        height = max(30, self.height())
+        dpi = max(72, int(self.logicalDpiX()))
+        if self.figure.get_dpi() != dpi:
+            self.figure.set_dpi(dpi)
+        self.figure.set_size_inches(width / dpi, height / dpi, forward=False)
+        self.figure.tight_layout(pad=0.45)
+        self.draw_idle()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        """Debounce figure resizing to the widget geometry."""
+        super().resizeEvent(event)
+        self._resize_timer.start()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        """Make sure the first paint already uses the full widget size."""
+        super().showEvent(event)
+        self._apply_size()
 
     def wheelEvent(self, event) -> None:  # noqa: N802 - Qt API
         """Forward wheel input to the surrounding page so charts never trap it."""
@@ -86,7 +109,32 @@ class MplCanvas(FigureCanvasQTAgg):
         """Remove all axes content."""
         self.figure.clear()
         self.axes = self.figure.add_subplot(111)
-        self.axes.patch.set_alpha(0.0)
+        self.axes.patch.set_alpha(1.0)
+        self._resize_timer = QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.setInterval(40)
+        self._resize_timer.timeout.connect(self._apply_size)
+
+    def _apply_size(self) -> None:
+        """Match the figure to the widget size so nothing is stretched."""
+        width = max(40, self.width())
+        height = max(30, self.height())
+        dpi = max(72, int(self.logicalDpiX()))
+        if self.figure.get_dpi() != dpi:
+            self.figure.set_dpi(dpi)
+        self.figure.set_size_inches(width / dpi, height / dpi, forward=False)
+        self.figure.tight_layout(pad=0.45)
+        self.draw_idle()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        """Debounce figure resizing to the widget geometry."""
+        super().resizeEvent(event)
+        self._resize_timer.start()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        """Make sure the first paint already uses the full widget size."""
+        super().showEvent(event)
+        self._apply_size()
 
 
 class ChartPanel(QFrame):
@@ -113,7 +161,7 @@ class ChartPanel(QFrame):
         self._advanced = False
         self._expanded = False
         self._market_data: tuple[list[str], list[float], list[float]] | None = None
-        self._range_days = 90
+        self._range_days = 30
         self._percent = False
         self._show_volume = True
         self._metrics: list[str] = []
@@ -152,7 +200,7 @@ class ChartPanel(QFrame):
         self.range_combo = QComboBox(self.controls)
         for days, text in ((30, "30 дней"), (90, "90 дней"), (180, "180 дней"), (365, "365 дней"), (0, "Все данные")):
             self.range_combo.addItem(text, days)
-        self.range_combo.setCurrentIndex(1)
+        self.range_combo.setCurrentIndex(0)
         self.range_combo.setFixedWidth(128)
         self.percent_box = QCheckBox("Проценты", self.controls)
         self.volume_box = QCheckBox("Объём", self.controls)
@@ -173,13 +221,13 @@ class ChartPanel(QFrame):
             button = QPushButton(label, self.controls)
             button.setObjectName("SegmentButton")
             button.setCheckable(True)
-            button.setFixedHeight(24)
+            button.setFixedHeight(30)
             button.setToolTip(f"Наложить индикатор {label} на график (максимум 5)")
             button.toggled.connect(
                 lambda checked, key=name: self._on_metric_toggled(key, checked)
             )
             self._metric_buttons[name] = button
-            self.metric_grid.addWidget(button, index // 6, index % 6)
+            self.metric_grid.addWidget(button, index // 4, index % 4)
         controls_layout.addLayout(self.metric_grid)
         self.controls.setVisible(False)
         layout.addWidget(self.controls)
@@ -224,6 +272,7 @@ class ChartPanel(QFrame):
         """Show a centered message instead of a chart."""
         self._last = None
         self.canvas.clear()
+        self._paint_canvas()
         axes = self.canvas.axes
         axes.set_axis_off()
         color = self._text_color()
@@ -437,6 +486,7 @@ class ChartPanel(QFrame):
         )
         low, high = min(display), max(display)
         self.canvas.clear()
+        self._paint_canvas()
         axes = self.canvas.axes
         x = list(range(len(display)))
 
@@ -450,6 +500,8 @@ class ChartPanel(QFrame):
                 alpha=0.10,
                 linewidth=0,
             )
+            volume_axes.patch.set_alpha(0.0)
+            volume_axes.set_facecolor("none")
             volume_axes.set_yticks([])
             volume_axes.set_ylim(0, max(1e-9, max(volumes, default=0.0) * 2.4))
             volume_axes.set_zorder(0)
@@ -457,11 +509,12 @@ class ChartPanel(QFrame):
             for side in ("top", "right", "left", "bottom"):
                 volume_axes.spines[side].set_visible(False)
 
-        axes.plot(x, display, color=accent, linewidth=1.7, zorder=4)
+        axes.plot(x, display, color=accent, linewidth=2.0, zorder=4)
         axes.fill_between(
-            x, display, min(display) * 0.999, color=accent, alpha=0.03, zorder=2
+            x, display, min(display) * 0.999, color=accent, alpha=0.05, zorder=2
         )
-        axes.scatter([x[-1]], [display[-1]], color=accent, s=14, zorder=5)
+        axes.scatter([x[-1]], [display[-1]], color=accent, s=16, zorder=5,
+                     edgecolors=self._card_color(), linewidths=1.0)
 
         if self._expanded:
             self._overlay_indicators(
@@ -474,11 +527,14 @@ class ChartPanel(QFrame):
 
         from matplotlib.ticker import FuncFormatter, MaxNLocator
 
+        if self._expanded:
+            label = "%" if percent_mode else "USD"
+            axes.set_ylabel(label, color=self._muted_color(), fontsize=8, labelpad=6)
+        else:
+            axes.set_ylabel("")
         if percent_mode:
-            axes.set_ylabel("%", color=self._muted_color(), fontsize=8, labelpad=6)
             axes.yaxis.set_major_formatter(FuncFormatter(lambda v, _p: f"{v:+.1f}%"))
         else:
-            axes.set_ylabel("USD", color=self._muted_color(), fontsize=8, labelpad=6)
             axes.yaxis.set_major_formatter(
                 FuncFormatter(lambda v, _p: f"{v:.5g}" if abs(v) < 1 else f"{v:,.2f}")
             )
@@ -699,12 +755,34 @@ class ChartPanel(QFrame):
         self.canvas.figure.tight_layout(pad=0.6)
         self.canvas.draw_idle()
 
+    def _paint_canvas(self) -> None:
+        """Paint the figure and axes with the solid card colour.
+
+        Transparency composites to white on some Windows/OpenGL paths, which
+        made the plot area look like a light theme. A solid figure background
+        keeps the chart on the card surface and the lines crisp.
+        """
+        color = self._card_color()
+        figure = self.canvas.figure
+        figure.set_facecolor(color)
+        figure.patch.set_alpha(1.0)
+        self.canvas.axes.set_facecolor(color)
+        self.canvas.axes.patch.set_alpha(1.0)
+        self.canvas.setStyleSheet(f"background: {color};")
+        palette = self.canvas.palette()
+        palette.setColor(self.canvas.backgroundRole(), QColor(color))
+        self.canvas.setPalette(palette)
+        self.canvas.setAutoFillBackground(True)
+
     def _style_axes(self, axes, grid_axis: str = "y") -> None:
         """Apply theme colors, grid and spines to an axes."""
         muted = self._muted_color()
         grid = self._grid_color()
+        axes.set_facecolor(self._card_color())
+        axes.patch.set_alpha(1.0)
         axes.tick_params(colors=muted, labelsize=8, length=0)
-        axes.grid(True, axis=grid_axis, color=grid, linewidth=0.7, alpha=0.6)
+        axes.grid(True, axis=grid_axis, color=grid, linewidth=0.6,
+                  alpha=0.45, linestyle=":")
         axes.set_axisbelow(True)
         for side in ("top", "right", "left", "bottom"):
             axes.spines[side].set_visible(False)
@@ -718,6 +796,8 @@ class ChartPanel(QFrame):
             return
         if count <= 4:
             positions = list(range(count))
+        elif not getattr(self, "_expanded", False):
+            positions = [0, count // 2, count - 1]
         elif count <= 45:
             positions = [0, count // 2, count - 1]
         else:
@@ -740,7 +820,7 @@ class ChartPanel(QFrame):
 
     def _grid_color(self) -> str:
         """Return the grid color."""
-        return self._tokens.get("border", "#243043")
+        return self._tokens.get("chart_grid", self._tokens.get("border", "#243043"))
 
     def _card_color(self) -> str:
         """Return the card background color."""
