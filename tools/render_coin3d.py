@@ -719,36 +719,29 @@ def _frame_to_chars(
 
 
 def _schematic_pieces() -> list[tuple[float, float, float, float]]:
-    """Ten logotype plates laid out exactly like the reference artwork.
+    """Ten logotype plates, proportions traced from the reference artwork.
 
-    Rows 1-2 are single long bars; rows 3-6 split into a long left bar and a
-    short right bar, each row shifted a little to the right.
+    Units are coin radii; the rim is 0.912..1.0, every plate is 0.14 high with
+    a 0.042 vertical gap, and the two top rows are single bars shifted right.
     """
     rows = (
-        (-0.19, 0.62, None, None),
-        (-0.19, 0.62, None, None),
-        (-0.62, 0.19, 0.23, 0.62),
-        (-0.58, 0.23, 0.27, 0.60),
-        (-0.51, 0.29, 0.34, 0.60),
-        (-0.62, 0.19, 0.23, 0.62),
+        (-0.160, 0.556, None, None),
+        (-0.160, 0.556, None, None),
+        (-0.552, 0.156, 0.228, 0.556),
+        (-0.508, 0.196, 0.268, 0.556),
+        (-0.460, 0.240, 0.316, 0.556),
+        (-0.552, 0.156, 0.228, 0.556),
     )
-    # 15% vertical squeeze (uniform: every piece and gap shrinks together),
-    # and the horizontal gap is set equal to the vertical one.
-    squeeze = 0.85
-    height = 0.100 * squeeze
-    gap = 0.055 * squeeze
+    height = 0.140
+    gap = 0.042
     step = height + gap
-    top = (len(rows) * height + (len(rows) - 1) * gap) * 0.5
+    top = 0.572 - height * 0.5
     pieces: list[tuple[float, float, float, float]] = []
     for index, (left0, left1, right0, right1) in enumerate(rows):
-        y = (top - height * 0.5 - index * step)
+        y = top - index * step
         pieces.append(((left0 + left1) * 0.5, y, (left1 - left0) * 0.5, height * 0.5))
         if right0 is not None:
-            # Keep the right bar's length, but snap its left edge to exactly
-            # one gap after the left bar so every gap in the logotype matches.
-            width = right1 - right0
-            start = left1 + gap
-            pieces.append((start + width * 0.5, y, width * 0.5, height * 0.5))
+            pieces.append(((right0 + right1) * 0.5, y, (right1 - right0) * 0.5, height * 0.5))
     return pieces
 
 
@@ -808,7 +801,7 @@ def _render_schematic_frame(angle_deg: float, size: int) -> np.ndarray:
         hx = local_o[0] + t_cap * local_d[:, 0]
         hy = local_o[1] + t_cap * local_d[:, 1]
         rr = np.hypot(hx, hy)
-        ok = (t_cap > 0.0) & np.isfinite(t_cap) & (rr >= 0.88) & (rr <= 1.02)
+        ok = (t_cap > 0.0) & np.isfinite(t_cap) & (rr >= 0.912) & (rr <= 1.004)
         better = ok & (t_cap < best)
         if np.any(better):
             best[better] = t_cap[better]
