@@ -789,6 +789,19 @@ def _render_schematic_frame(angle_deg: float, size: int) -> np.ndarray:
         sign = np.where((t1[np.arange(hit.size), pick] > t2[np.arange(hit.size), pick]), 1.0, -1.0)
         local_n = np.zeros((int(better.sum()), 3))
         local_n[np.arange(local_n.shape[0]), pick[better]] = sign[better]
+        # Rounded bevel: tilt the face normal towards the piece edges, so the
+        # key highlight runs along every plate border like polished metal.
+        hit_local = origin + tmin[:, None] * local_d
+        ex = np.clip((np.abs(hit_local[:, 0]) / half_x - 0.68) / 0.32, 0.0, 1.0)
+        ey = np.clip((np.abs(hit_local[:, 1]) / half_y - 0.68) / 0.32, 0.0, 1.0)
+        bevel = np.stack(
+            [np.sign(hit_local[:, 0]) * ex, np.sign(hit_local[:, 1]) * ey, np.zeros_like(ex)],
+            axis=1,
+        ) * 0.55
+        caps = pick[better] == 2
+        local_n[caps] += bevel[better][caps]
+        norm = np.linalg.norm(local_n, axis=1, keepdims=True)
+        local_n /= np.maximum(norm, 1e-6)
         normal[better] = local_n @ axes_world.T
         kind[better] = 1
 
@@ -805,7 +818,15 @@ def _render_schematic_frame(angle_deg: float, size: int) -> np.ndarray:
         better = ok & (t_cap < best)
         if np.any(better):
             best[better] = t_cap[better]
-            normal[better] = (axes_world.T @ np.asarray([0.0, 0.0, sign]))
+            radial = np.stack([hx, hy, np.zeros_like(hx)], axis=1)
+            radial /= np.maximum(np.linalg.norm(radial, axis=1, keepdims=True), 1e-6)
+            # The ring is slightly domed: highlight rolls around the band.
+            dome = ((rr - 0.958) / 0.046) * 0.55
+            local_n = radial * dome[:, None] + np.stack(
+                [np.zeros_like(hx), np.zeros_like(hx), np.full_like(hx, sign)], axis=1
+            )
+            local_n /= np.maximum(np.linalg.norm(local_n, axis=1, keepdims=True), 1e-6)
+            normal[better] = local_n[better] @ axes_world.T
             kind[better] = 1
     # Outer wall of the rim: it connects the front and the back caps into
     # one solid band with a rectangular cross-section.
@@ -839,7 +860,27 @@ def _render_schematic_frame(angle_deg: float, size: int) -> np.ndarray:
     ndotl = np.clip(normal @ light, 0.0, 1.0)
     ndoth = np.clip(normal @ half_v, 0.0, 1.0)
     ndotv = np.clip(normal @ view, 0.0, 1.0)
-    colour = 0.05 + 0.30 * ndotl + 1.60 * ndoth**20 + 0.55 * (1.0 - ndotv) ** 3
+    # Polished silver: a dark metal body, a hard key highlight from the upper
+    # right, a soft fill from the lower left and a Fresnel rim that brightens
+    # every silhouette edge.
+    key = np.array([0.55, 0.62, 0.56], dtype=float)
+    key /= np.linalg.norm(key)
+    fill = np.array([-0.62, 0.12, 0.42], dtype=float)
+    fill /= np.linalg.norm(fill)
+    half_key = key + np.array([0.0, 0.0, 1.0])
+    half_key /= np.linalg.norm(half_key)
+    half_fill = fill + np.array([0.0, 0.0, 1.0])
+    half_fill /= np.linalg.norm(half_fill)
+    ndotl_key = np.clip(normal @ key, 0.0, 1.0)
+    ndoth_key = np.clip(normal @ half_key, 0.0, 1.0)
+    ndoth_fill = np.clip(normal @ half_fill, 0.0, 1.0)
+    colour = (
+        0.06
+        + 0.20 * ndotl_key
+        + 2.30 * ndoth_key**42
+        + 0.30 * ndoth_fill**14
+        + 0.45 * (1.0 - ndotv) ** 2.6
+    )
     colour = np.clip(colour, 0.0, 1.0) * hit
 
     out = np.zeros((size * size, 4), dtype=float)
