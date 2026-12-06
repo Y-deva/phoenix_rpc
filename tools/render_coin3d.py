@@ -339,6 +339,16 @@ def _render_frame(
     # Keep the rim wall readable at every angle.
     color = np.clip(color + 0.20 * (kind == 1), 0.0, 1.0)
 
+    # Only the logotype and the rim ring survive: the flat field of the coin
+    # is removed, so the coin reads as a logotype inside a hoop with a
+    # rectangular cross-section (the side wall).
+    cap = (kind == 2) | (kind == 3)
+    ring = radius_px >= RIM_EDGE * RADIUS * 0.97
+    bars = relief > 0.62
+    keep = (kind == 1) | (cap & (ring | bars))
+    hit = hit & keep
+    color = np.where(hit, color, 0.0)
+
     out = np.zeros((directions.shape[0], 4), dtype=float)
     out[:, 0] = color
     out[:, 1] = color

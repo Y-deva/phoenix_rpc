@@ -60,9 +60,10 @@ def test_pre_rendered_coin_asset_loads():
     assert all(len(line) == 140 for line in frames[0])
     joined = "".join(frames[0])
     assert set(joined) <= ASSET_CHARS
-    # The coin is lit from the side, so any frame has a lit (bright) region
-    # and a shadow region; require at least one bright glyph to prove it.
-    assert any(ch in joined for ch in "MW&8%B@$")
+    # The metal highlight sweeps across the surface, so scan a few frames for
+    # at least one bright glyph instead of looking at the first frame only.
+    probe = "".join("".join(frames[index]) for index in (0, len(frames) // 4, len(frames) // 2))
+    assert any(ch in probe for ch in "MW&8%B@$")
 
 
 def test_asset_uses_only_keyboard_characters():
