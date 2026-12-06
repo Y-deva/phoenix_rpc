@@ -718,6 +718,118 @@ def _frame_to_chars(
     return lines
 
 
+def _schematic_pieces() -> list[tuple[float, float, float, float]]:
+    """Return the eleven disconnected plates: hoop + ten logo rectangles.
+
+    Every gap equals one bar width, and the hoop inner edge stands one bar
+    width away from the corner of the logotype bounding box.
+    """
+    width = 0.10
+    inner = 1.0 - width
+    half = inner / math.sqrt(2.0)
+    pieces: list[tuple[float, float, float, float]] = []
+    rows = (
+        (0.95, 0.55),
+        (0.75, 0.45),
+        (0.62, 0.38),
+        (0.50, 0.30),
+        (0.40, 0.24),
+    )
+    step = 2.0 * width
+    for index, (left, right) in enumerate(rows):
+        y = half - width * 0.5 - index * step
+        lw = half * left
+        rw = half * right
+        pieces.append((-(half - lw * 0.5), y, lw * 0.5, width * 0.5))
+        pieces.append((half - rw * 0.5, y, rw * 0.5, width * 0.5))
+    return pieces
+
+
+def _render_schematic_frame(angle_deg: float, size: int) -> np.ndarray:
+    """Ray-cast the eleven extruded plates with a metallic shader."""
+    theta = math.radians(angle_deg)
+    ax, ay, az = theta, 2.0 * theta, 3.0 * theta
+    cx, sx = math.cos(ax), math.sin(ax)
+    cy, sy = math.cos(ay), math.sin(ay)
+    cz, sz = math.cos(az), math.sin(az)
+    rx = np.asarray([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]])
+    ry = np.asarray([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]])
+    rz = np.asarray([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]])
+    rotation = rz @ ry @ rx
+
+    ys, xs = np.mgrid[1:-1:complex(size), -1:1:complex(size)]
+    directions = np.stack([xs * TAN_HALF, ys * TAN_HALF, -np.ones_like(xs)], axis=-1).reshape(-1, 3)
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    local_o = np.asarray([0.0, 0.0, CAMERA_Z]) @ rotation
+    local_d = directions @ rotation
+
+    best = np.full(directions.shape[0], np.inf)
+    normal = np.zeros_like(directions)
+    kind = np.zeros(directions.shape[0], dtype=np.int8)
+
+    # World-space normals for the shading of each face (axis aligned locally).
+    axes_world = rotation.T
+
+    def trace(center_x, center_y, half_x, half_y):
+        nonlocal best, normal, kind
+        half_z = 0.10 * 0.5
+        origin = local_o - np.asarray([center_x, center_y, 0.0])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            inv = 1.0 / local_d
+            t1 = (-np.asarray([half_x, half_y, half_z]) - origin) * inv
+            t2 = (np.asarray([half_x, half_y, half_z]) - origin) * inv
+        tmin = np.nanmax(np.minimum(t1, t2), axis=1)
+        tmax = np.nanmin(np.maximum(t1, t2), axis=1)
+        hit = (tmax >= np.maximum(tmin, 0.0)) & (tmin > 0.0) & np.isfinite(tmin)
+        better = hit & (tmin < best)
+        if not np.any(better):
+            return
+        best[better] = tmin[better]
+        pick = np.argmax(np.minimum(t1, t2), axis=1)
+        sign = np.where((t1[np.arange(hit.size), pick] > t2[np.arange(hit.size), pick]), 1.0, -1.0)
+        local_n = np.zeros((int(better.sum()), 3))
+        local_n[np.arange(local_n.shape[0]), pick[better]] = sign[better]
+        normal[better] = local_n @ axes_world.T
+        kind[better] = 1
+
+    # The hoop is a rectangular-section annulus: two flat caps plus an
+    # implicit side wall.  Caps are analytic planes, so the ring stays crisp.
+    half_z = 0.10 * 0.5
+    for sign in (1.0, -1.0):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t_cap = (sign * half_z - local_o[2]) / local_d[:, 2]
+        hx = local_o[0] + t_cap * local_d[:, 0]
+        hy = local_o[1] + t_cap * local_d[:, 1]
+        rr = np.hypot(hx, hy)
+        ok = (t_cap > 0.0) & np.isfinite(t_cap) & (rr >= 0.90) & (rr <= 1.0)
+        better = ok & (t_cap < best)
+        if np.any(better):
+            best[better] = t_cap[better]
+            normal[better] = (axes_world.T @ np.asarray([0.0, 0.0, sign]))
+            kind[better] = 1
+    for piece in _schematic_pieces():
+        trace(*piece)
+
+    hit = np.isfinite(best)
+    view = np.asarray([0.0, 0.0, 1.0])
+    light = np.asarray([0.45, 0.65, 0.62])
+    light /= np.linalg.norm(light)
+    half_v = light + view
+    half_v /= np.linalg.norm(half_v)
+    ndotl = np.clip(normal @ light, 0.0, 1.0)
+    ndoth = np.clip(normal @ half_v, 0.0, 1.0)
+    ndotv = np.clip(normal @ view, 0.0, 1.0)
+    colour = 0.14 + 0.50 * ndotl + 0.95 * ndoth**24 + 0.35 * (1.0 - ndotv) ** 3
+    colour = np.clip(colour, 0.0, 1.0) * hit
+
+    out = np.zeros((size * size, 4), dtype=float)
+    out[:, 0] = colour
+    out[:, 1] = colour
+    out[:, 2] = colour
+    out[:, 3] = hit.astype(float)
+    return out.reshape(size, size, 4)
+
+
 def render(columns: int, rows: int, frames: int, render_size: int, output: Path) -> list[list[str]]:
     """Render all frames and write the text asset."""
     mask = _logo_mask()
@@ -725,8 +837,8 @@ def render(columns: int, rows: int, frames: int, render_size: int, output: Path)
     all_frames: list[list[str]] = []
     for index in range(frames):
         angle = 360.0 * index / frames
-        rgba, ink = _render_frame(angle, max(columns * 10, 480), field)
-        all_frames.append(_frame_to_ascii_wide(rgba, columns, rows, ink))
+        rgba = _render_schematic_frame(angle, max(columns * 8, 320))
+        all_frames.append(_frame_to_ascii_wide(rgba, columns, rows))
         print(f"frame {index + 1}/{frames} ({angle:.1f}°)", flush=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     with output.open("w", encoding="utf-8") as handle:
