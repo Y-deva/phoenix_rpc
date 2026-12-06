@@ -120,7 +120,7 @@ def load_coin_frames(path: str | Path | None = None) -> tuple[tuple[str, ...], .
     frames: list[tuple[str, ...]] = []
     current: list[str] | None = None
     for line in lines[1:]:
-        if line.startswith("#"):
+        if line.strip() == "# frame":
             if current is not None:
                 frames.append(tuple(current))
             current = []

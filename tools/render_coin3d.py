@@ -34,7 +34,7 @@ TAN_HALF = 0.32                # coin fills most of the square canvas
 H_RIM = 1.10
 H_N = 0.70
 H_LOGO = 0.40
-LOGO_SCALE = 0.66
+LOGO_SCALE = 0.54
 RIM_EDGE = 0.90
 LOGO_PATH = Path(__file__).resolve().parents[1] / "nvc_logo.png"
 RIM_INNER = 0.88
@@ -467,18 +467,44 @@ def _frame_to_ascii(
     for row in range(rows):
         chars: list[str] = []
         for column in range(columns):
-            if not visible[row, column]:
+            if logo[row, column]:
+                chars.append("=")
+            elif rim[row, column]:
+                chars.append("%" if hotspot[row, column] > 0.55 else "#")
+            else:
                 chars.append(" ")
-                continue
-            if ink_cells is not None and ink_cells[row, column]:
-                chars.append(" ")
-                continue
-            # Lift the midtones so the lit metal reads as dense glyphs.
-            value = float(stretched[row, column]) ** 0.55
-            index = int(round(value * (len(ramp) - 1)))
-            chars.append(ramp[max(1, min(len(ramp) - 1, index))])
-        lines.append("".join(chars).rstrip())
+        lines.append("".join(chars))
     return lines
+
+
+def _logo_bands(mask: np.ndarray) -> list[tuple[float, float, int]]:
+    """Group the logo rows into bars and merge pairs into thicker bands.
+
+    The real logo has eight thin bars; at 28 character rows eight bars plus
+    gaps cannot be resolved.  Merging adjacent bars keeps the notched
+    silhouette while giving each visible bar 2-3 rows of height.
+    """
+    profile = mask.mean(axis=1) > 0.35
+    bands: list[tuple[int, int]] = []
+    row = 0
+    height = profile.size
+    while row < height:
+        if not profile[row]:
+            row += 1
+            continue
+        start = row
+        while row < height and profile[row]:
+            row += 1
+        bands.append((start, row))
+    merged: list[tuple[float, float, int]] = []
+    for index in range(0, len(bands) - 1, 2):
+        top = bands[index][0]
+        bottom = bands[index + 1][1]
+        merged.append((top / height, bottom / height, (top + bottom) // 2))
+    if len(bands) % 2:
+        top, bottom = bands[-1]
+        merged.append((top / height, bottom / height, (top + bottom) // 2))
+    return merged
 
 
 def _frame_to_logo_projected(
@@ -486,86 +512,49 @@ def _frame_to_logo_projected(
     angle: float,
     columns: int,
     rows: int,
-    tilt_deg: float = 12.0,
+    tilt_deg: float = 18.0,
 ) -> list[str]:
-    """Render the rim and the logotype as one equal-thickness metal plate.
-
-    The coin is a flat turntable: a small fixed tilt gives the 3D feel, while
-    the spin happens in the plate plane.  The silhouette therefore stays a full
-    circle in every frame (no edge-on vanishing) and the logotype keeps its
-    proportions.
-    """
+    """Render a wide metal plate: a circular rim with the logotype inside."""
     spin = np.radians(angle)
     tilt = np.radians(tilt_deg)
-    rz = np.array(
-        [
-            [np.cos(spin), -np.sin(spin), 0.0],
-            [np.sin(spin), np.cos(spin), 0.0],
-            [0.0, 0.0, 1.0],
-        ]
-    )
-    rx = np.array(
-        [
-            [1.0, 0.0, 0.0],
-            [0.0, np.cos(tilt), -np.sin(tilt)],
-            [0.0, np.sin(tilt), np.cos(tilt)],
-        ]
-    )
-    rotation = rx @ rz
-    normal = rotation[:, 2]
-    camera = np.array([0.0, 0.0, CAMERA_Z])
+    cos_spin, sin_spin = np.cos(spin), np.sin(spin)
+    squash = max(0.35, np.cos(tilt))
+
     xs = (np.arange(columns) + 0.5) / columns * 2.0 - 1.0
     ys = 1.0 - (np.arange(rows) + 0.5) / rows * 2.0
     grid_x, grid_y = np.meshgrid(xs, ys)
-    directions = np.stack(
-        [grid_x * TAN_HALF, grid_y * TAN_HALF, -np.ones_like(grid_x)], axis=-1
-    )
-    with np.errstate(divide="ignore", invalid="ignore"):
-        t_hit = -(camera @ normal) / (directions @ normal)
-    hit = (t_hit > 0.0) & np.isfinite(t_hit)
-    points = camera + t_hit[..., None] * directions
-    local = points @ rotation
-    lx = local[..., 0]
-    ly = local[..., 1]
-    radius2 = lx * lx + ly * ly
-    inside = hit & (radius2 <= 1.0)
-    rim = inside & (radius2 >= RIM_EDGE * RIM_EDGE)
-    logo_u = lx / (LOGO_SCALE * RADIUS)
-    logo_v = ly / (LOGO_SCALE * RADIUS)
+    v = grid_y / squash
+    radius = np.sqrt(grid_x * grid_x + v * v)
+    inside = radius <= 1.0
+    rim = inside & (radius >= RIM_EDGE)
+
+    lu = cos_spin * grid_x + sin_spin * v
+    lv = -sin_spin * grid_x + cos_spin * v
+    logo_u = lu / (LOGO_SCALE * RADIUS)
+    logo_v = lv / (LOGO_SCALE * RADIUS)
     inside_logo = (np.abs(logo_u) <= 1.0) & (np.abs(logo_v) <= 1.0)
-    mx = np.clip(((logo_u + 1.0) * 0.5 * (mask.shape[1] - 1)).astype(int), 0, mask.shape[1] - 1)
-    my = np.clip(((1.0 - logo_v) * 0.5 * (mask.shape[0] - 1)).astype(int), 0, mask.shape[0] - 1)
-    logo = inside & inside_logo & mask[my, mx]
-    plate = rim | logo
 
-    # Equal-thickness bevel: one normal field for the ring and the bars.
-    local_normals = np.stack([0.30 * lx, 0.30 * ly, np.ones_like(lx)], axis=-1)
-    local_normals /= np.linalg.norm(local_normals, axis=-1, keepdims=True)
-    world_normals = local_normals @ rotation.T
-    light = np.array([0.42, 0.70, 0.58], dtype=float)
-    light /= np.linalg.norm(light)
-    view = np.array([0.0, 0.0, 1.0])
-    half = light + view
-    half /= np.linalg.norm(half)
-    flat = world_normals.reshape(-1, 3)
-    ndotl = np.clip(flat @ light, 0.0, 1.0).reshape(rows, columns)
-    ndoth = np.clip(flat @ half, 0.0, 1.0).reshape(rows, columns)
-    specular = ndoth**10 * 2.4
-    shade = np.clip(0.12 + 0.72 * ndotl + specular, 0.0, 1.0)
+    samples = []
+    for du, dv in ((-0.2, -0.2), (0.2, -0.2), (-0.2, 0.2), (0.2, 0.2)):
+        su = np.clip((logo_u + du * 2.0 / columns + 1.0) * 0.5 * (mask.shape[1] - 1), 0, mask.shape[1] - 1).astype(int)
+        sv = np.clip((1.0 - (logo_v + dv * 2.0 / rows)) * 0.5 * (mask.shape[0] - 1), 0, mask.shape[0] - 1).astype(int)
+        samples.append(mask[sv, su])
+    coverage = np.mean(np.stack(samples), axis=0)
+    logo = inside & inside_logo & (coverage >= 0.5)
 
-    ramp = COIN_RAMP
-    bayer = np.array([[0, 2], [3, 1]], dtype=float) / 4.0
+    # Crisp two-tone drawing: at 3 px per glyph mid-tones turn into noise, so
+    # the ring is a solid glyph with a brighter sparkle and the bars are "=".
+    hotspot = np.exp(-(((grid_x - 0.42) ** 2 + (v - 0.52) ** 2) / 0.16))
     lines: list[str] = []
     for row in range(rows):
         chars: list[str] = []
         for column in range(columns):
-            if not plate[row, column]:
+            if logo[row, column]:
+                chars.append("=")
+            elif rim[row, column]:
+                chars.append("%" if hotspot[row, column] > 0.55 else "#")
+            else:
                 chars.append(" ")
-                continue
-            value = float(shade[row, column])
-            value = min(0.999, value + (bayer[row % 2, column % 2] - 0.375) * 0.12)
-            index = max(2, min(len(ramp) - 1, int(value * (len(ramp) - 1))))
-            chars.append(ramp[index])
         lines.append("".join(chars).rstrip())
     return lines
 
