@@ -9,14 +9,14 @@ or when the coin is switched off in Settings.
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QElapsedTimer, QRectF, Qt, QTimer
+from PyQt6.QtCore import QElapsedTimer, QEvent, QRectF, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PyQt6.QtWidgets import QWidget
 
 from phoenix_gui.core.ascii_art import build_frames, load_coin_frames
 
 LOOP_MS = 26_000          # one full 3-axis revolution, independent of the tick rate
-MAX_FPS = 165.0            # never repaint faster than this even on 144 Hz screens
+MAX_FPS = 60.0            # never repaint faster than this even on 144 Hz screens
 MIN_FPS = 30.0            # keep motion smooth on 30 Hz panels
 MAX_FONT_PX = 20
 MIN_FONT_PX = 5
@@ -78,6 +78,11 @@ class AsciiCoin(QWidget):
         settings.changed.connect(self._on_setting_changed)
         self._apply_state()
 
+    def _content_interval(self) -> int:
+        """Interval that matches the animation's real frame rate."""
+        frames = max(1, len(self._frames))
+        return max(16, min(200, int(round(LOOP_MS / frames))))
+
     def _apply_screen_rate(self, force: bool = False) -> None:
         """Match the tick rate to the current monitor's refresh rate."""
         hz = 60.0
@@ -89,8 +94,12 @@ class AsciiCoin(QWidget):
                 hz = 60.0
         if hz <= 0:
             hz = 60.0
-        fps = max(MIN_FPS, min(MAX_FPS, hz))
-        interval = max(8, int(round(1000.0 / fps)))
+        hz = max(MIN_FPS, min(MAX_FPS, hz))
+        # Repaint only as often as there is a new frame to show; the monitor
+        # refresh rate is the upper bound, not a CPU target.
+        target = min(hz, 1000.0 / self._content_interval())
+        interval = max(16, int(round(1000.0 / max(1.0, target))))
+        self._timer.setTimerType(Qt.TimerType.CoarseTimer)
         if force or interval != self._timer.interval():
             self._timer.setInterval(interval)
 
@@ -180,6 +189,15 @@ class AsciiCoin(QWidget):
     def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
         self._timer.stop()
         super().hideEvent(event)
+
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        """Stop the animation while the window is minimised."""
+        if event.type() == QEvent.Type.WindowStateChange:
+            if self.window().isMinimized():
+                self._timer.stop()
+            elif self.isVisible() and self._enabled():
+                self._timer.start()
+        super().changeEvent(event)
 
     def _color(self) -> QColor:
         color = QColor(self._tokens.get("muted", "#A7B1C2"))

@@ -21,6 +21,7 @@ from PyQt6.QtWidgets import (  # noqa: E402
     QCheckBox,
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -164,20 +165,22 @@ class ChartPanel(QFrame):
         toolbar.addStretch(1)
         toolbar.addWidget(self.metric_counter)
         controls_layout.addLayout(toolbar)
-        metrics_row = QHBoxLayout()
-        metrics_row.setContentsMargins(0, 0, 0, 0)
-        metrics_row.setSpacing(4)
-        for name, label in INDICATOR_LABELS.items():
+        self.metric_grid = QGridLayout()
+        self.metric_grid.setContentsMargins(0, 0, 0, 0)
+        self.metric_grid.setHorizontalSpacing(4)
+        self.metric_grid.setVerticalSpacing(4)
+        for index, (name, label) in enumerate(INDICATOR_LABELS.items()):
             button = QPushButton(label, self.controls)
             button.setObjectName("SegmentButton")
             button.setCheckable(True)
             button.setFixedHeight(24)
             button.setToolTip(f"Наложить индикатор {label} на график (максимум 5)")
-            button.toggled.connect(lambda checked, key=name: self._on_metric_toggled(key, checked))
+            button.toggled.connect(
+                lambda checked, key=name: self._on_metric_toggled(key, checked)
+            )
             self._metric_buttons[name] = button
-            metrics_row.addWidget(button)
-        metrics_row.addStretch(1)
-        controls_layout.addLayout(metrics_row)
+            self.metric_grid.addWidget(button, index // 6, index % 6)
+        controls_layout.addLayout(self.metric_grid)
         self.controls.setVisible(False)
         layout.addWidget(self.controls)
         self.canvas = MplCanvas(self)
@@ -315,6 +318,20 @@ class ChartPanel(QFrame):
                 button.blockSignals(False)
         self._update_metric_counter()
 
+    def current_market_window(self) -> tuple[int, float, float]:
+        """Return (days, last price, change %) for the window on screen."""
+        data = self._market_data
+        if not data:
+            return (0, 0.0, 0.0)
+        prices = [float(v) for v in data[1] if v == v and v > 0]
+        if not prices:
+            return (0, 0.0, 0.0)
+        count = len(prices) if not self._range_days else min(len(prices), self._range_days)
+        window = prices[-count:]
+        first = window[0]
+        change = (window[-1] - first) / first * 100.0 if first else 0.0
+        return (len(window), window[-1], change)
+
     def set_expanded(self, expanded: bool) -> None:
         """Switch between the compact card and the large in-page chart."""
         self._expanded = bool(expanded)
@@ -329,6 +346,13 @@ class ChartPanel(QFrame):
             self._redraw_market()
 
     def _on_metric_toggled(self, name: str, checked: bool) -> None:
+        if name == "VOL":
+            self._show_volume = checked
+            self.volume_box.blockSignals(True)
+            self.volume_box.setChecked(checked)
+            self.volume_box.blockSignals(False)
+            self._redraw_market()
+            return
         if checked:
             if name not in self._metrics:
                 if len(self._metrics) >= 5:
@@ -373,168 +397,175 @@ class ChartPanel(QFrame):
         data = self._market_data
         if not data:
             return
-        labels, prices, volumes = data
+        labels_all, prices_all, volumes_all = data
         accent = accent or self._tokens.get("accent", "#E6EAF0")
-        count = len(prices)
+        count = len(prices_all)
         if self._range_days:
             count = min(count, self._range_days)
-        labels = labels[-count:]
-        prices = prices[-count:]
-        volumes = volumes[-count:]
-        if len(prices) < 2:
+        offset = max(0, len(prices_all) - count)
+        labels = list(labels_all)[offset:]
+        prices = list(prices_all)[offset:]
+        volumes = list(volumes_all)[offset:]
+        if len(volumes) < len(prices):
+            volumes = volumes + [0.0] * (len(prices) - len(volumes))
+        def _clean(values, minimum=0.0):
+            out, last = [], None
+            for raw in values:
+                try:
+                    value = float(raw)
+                except (TypeError, ValueError):
+                    value = float("nan")
+                if value == value and abs(value) != float("inf") and value >= minimum:
+                    last = value
+                    out.append(value)
+                else:
+                    out.append(last if last is not None else float("nan"))
+            return out
+
+        prices = _clean(prices, minimum=0.0)
+        volumes = _clean(volumes, minimum=0.0)
+        if sum(1 for v in prices if v == v) < 2:
             self.show_message(self._tr("Недостаточно данных для графика"))
             return
-        base = next((value for value in prices if value), 0.0)
-        if self._percent and base:
-            prices = [(value / base - 1.0) * 100.0 for value in prices]
-            unit = "%"
-        else:
-            unit = "USD"
+
+        base = next((float(v) for v in prices if v == v and v > 0), 0.0)
+        percent_mode = bool(self._percent and base)
+        display = (
+            [(v / base - 1.0) * 100.0 for v in prices]
+            if percent_mode
+            else list(prices)
+        )
+        low, high = min(display), max(display)
         self.canvas.clear()
         axes = self.canvas.axes
-        x = list(range(len(prices)))
-        if self._show_volume:
+        x = list(range(len(display)))
+
+        if self._show_volume and any(volumes):
             volume_axes = axes.twinx()
             volume_axes.bar(
                 x,
-                [max(0.0, float(value)) for value in volumes],
+                [max(0.0, float(v)) for v in volumes],
                 color=self._tokens.get("muted", "#A7B1C2"),
                 width=0.68,
-                alpha=0.14,
+                alpha=0.10,
                 linewidth=0,
             )
             volume_axes.set_yticks([])
-            volume_axes.set_ylim(0, max(1e-9, max(volumes, default=0.0) * 3.4))
+            volume_axes.set_ylim(0, max(1e-9, max(volumes, default=0.0) * 2.4))
+            volume_axes.set_zorder(0)
+            axes.set_zorder(1)
             for side in ("top", "right", "left", "bottom"):
                 volume_axes.spines[side].set_visible(False)
-        axes.plot(x, prices, color=accent, linewidth=1.9, zorder=4)
-        axes.fill_between(x, prices, color=accent, alpha=0.06, zorder=2)
-        axes.scatter([x[-1]], [prices[-1]], color=accent, s=16, zorder=5)
+
+        axes.plot(x, display, color=accent, linewidth=1.7, zorder=4)
+        axes.fill_between(
+            x, display, min(display) * 0.999, color=accent, alpha=0.03, zorder=2
+        )
+        axes.scatter([x[-1]], [display[-1]], color=accent, s=14, zorder=5)
+
         if self._expanded:
-            self._overlay_indicators(axes, x, prices, volumes, unit)
-        axes.set_xlim(0, max(1, len(prices) - 1))
+            self._overlay_indicators(
+                axes, x, prices_all, volumes_all, offset, base, percent_mode, low, high
+            )
+
+        axes.set_xlim(-0.2, len(display) - 0.8)
         self._style_axes(axes)
         self._set_x_labels(axes, labels)
-        if self._percent:
-            axes.yaxis.set_major_formatter(lambda value, _pos: f"{value:+.1f}%")
+
+        from matplotlib.ticker import FuncFormatter, MaxNLocator
+
+        if percent_mode:
             axes.set_ylabel("%", color=self._muted_color(), fontsize=8, labelpad=6)
+            axes.yaxis.set_major_formatter(FuncFormatter(lambda v, _p: f"{v:+.1f}%"))
         else:
-            axes.yaxis.set_major_formatter(
-                lambda value, _pos: (
-                    f"{value:,.6f}" if abs(value) < 1 else f"{value:,.2f}"
-                )
-            )
             axes.set_ylabel("USD", color=self._muted_color(), fontsize=8, labelpad=6)
-        axes.tick_params(axis="y", labelsize=7)
-        handles, labels_legend = axes.get_legend_handles_labels()
+            axes.yaxis.set_major_formatter(
+                FuncFormatter(lambda v, _p: f"{v:.5g}" if abs(v) < 1 else f"{v:,.2f}")
+            )
+        axes.yaxis.set_major_locator(MaxNLocator(4))
+        axes.tick_params(axis="y", labelsize=8, colors=self._muted_color())
+        axes.margins(y=0.10)
+        span = (high - low) or (abs(high) * 0.01) or 1.0
+        axes.set_ylim(low - 0.04 * span, high + 0.08 * span)
+        self.canvas.figure.tight_layout(pad=0.45)
+
+        handles, legend_labels = axes.get_legend_handles_labels()
         if handles and self._expanded:
-            legend = axes.legend(
+            axes.legend(
                 handles,
-                labels_legend,
+                legend_labels,
                 loc="upper left",
-                frameon=False,
+                bbox_to_anchor=(0.0, 1.02),
                 fontsize=7,
+                frameon=False,
                 ncols=min(3, len(handles)),
                 handlelength=1.2,
                 columnspacing=0.9,
             )
-            for text in legend.get_texts():
-                text.set_color(self._muted_color())
-        self.canvas.figure.tight_layout(pad=0.6)
         self.canvas.draw_idle()
-    def _overlay_indicators(self, axes, x, prices, volumes, unit: str) -> None:
+
+    def _overlay_indicators(
+        self, axes, x, full_prices, full_volumes, offset, base, percent_mode,
+        low, high,
+    ) -> None:
+        """Overlay up to five indicators computed on the full series."""
         if not self._metrics:
             return
-        low = min(prices)
-        high = max(prices)
         span = (high - low) or (abs(high) * 0.01) or 1.0
         shades = [
             self._tokens.get("accent", "#E6EAF0"),
             self._tokens.get("muted", "#A7B1C2"),
-            self._tokens.get("info", "#7FA9D8"),
-            self._tokens.get("positive", "#58C99A"),
-            self._tokens.get("warning", "#D6B36A"),
         ]
+
+        def to_percent(values):
+            if not percent_mode or not base:
+                return list(values)
+            return [
+                (v / base - 1.0) * 100.0 if v == v else float("nan") for v in values
+            ]
+
         for index, name in enumerate(self._metrics):
-            indicator = compute_indicator(name, prices, volumes if unit == "USD" else None)
+            indicator = compute_indicator(name, full_prices, full_volumes)
             if indicator is None:
                 continue
             color = shades[index % len(shades)]
+            style = ("-", "--", ":")[index % 3]
+
             if name in ("MA", "EMA", "BOLL", "SAR"):
                 for line in indicator.lines:
-                    values = list(line.values)
-                    if unit == "USD":
-                        pass
-                    if not any(value == value for value in values):
+                    values = to_percent(list(line.values)[offset:])
+                    if not any(v == v for v in values):
                         continue
                     axes.plot(
-                        x,
-                        values,
-                        color=color,
-                        linewidth=0.95,
-                        alpha=0.9,
-                        linestyle="--" if line.dashed else "-",
-                        label=line.label,
-                        zorder=6,
+                        x, values, color=color, linewidth=0.9, alpha=0.75,
+                        linestyle="--" if line.dashed else style,
+                        label=line.label, zorder=6,
                     )
-                if indicator.bands:
-                    lower = indicator.bands.get("lower")
-                    upper = indicator.bands.get("upper")
-                    if lower is not None and upper is not None:
-                        axes.fill_between(
-                            x,
-                            list(lower.values),
-                            list(upper.values),
-                            color=color,
-                            alpha=0.07,
-                            zorder=1,
-                        )
-            else:
-                line = indicator.lines[0]
-                values = [
-                    (value if value == value else float("nan")) for value in line.values
-                ]
-                finite = [value for value in values if value == value]
-                if not finite:
-                    continue
-                lo = min(finite)
-                hi = max(finite)
-                scale = ((hi - lo) or 1.0)
-                mapped = [
-                    (low + (value - lo) / scale * span) if value == value else float("nan")
-                    for value in values
-                ]
-                axes.plot(
-                    x,
-                    mapped,
-                    color=color,
-                    linewidth=0.9,
-                    alpha=0.72,
-                    label=line.label,
-                    zorder=6,
-                )
-                if indicator.histogram is not None and len(indicator.histogram):
-                    hist = [
-                        (value if value == value else 0.0)
-                        for value in indicator.histogram
-                    ]
-                    h_lo = min(hist)
-                    h_hi = max(hist)
-                    h_scale = ((h_hi - h_lo) or 1.0)
-                    mapped_hist = [
-                        low + (value - h_lo) / h_scale * span * 0.6 for value in hist
-                    ]
-                    axes.bar(
-                        x,
-                        mapped_hist,
-                        width=0.7,
-                        color=color,
-                        alpha=0.12,
-                        linewidth=0,
-                        zorder=1,
-                    )
+                if indicator.bands and len(indicator.lines) >= 3:
+                    lower = to_percent(list(indicator.lines[0].values)[offset:])
+                    upper = to_percent(list(indicator.lines[-1].values)[offset:])
+                    axes.fill_between(x, lower, upper, color=color, alpha=0.05, zorder=1)
+                continue
 
-    @_recorded
+            if not indicator.lines:
+                continue
+            line = indicator.lines[0]
+            values = [v if v == v else float("nan") for v in list(line.values)[offset:]]
+            finite = [v for v in values if v == v]
+            if not finite:
+                continue
+            lo, hi = min(finite), max(finite)
+            scale = (hi - lo) or 1.0
+            band = low + 0.04 * span
+            mapped = [
+                (band + (v - lo) / scale * 0.12 * span) if v == v else float("nan")
+                for v in values
+            ]
+            axes.plot(
+                x, mapped, color=color, linewidth=0.9, alpha=0.7, linestyle=style,
+                label=line.label, zorder=6,
+            )
+
     def plot_activity(
         self,
         labels: Sequence[str],
@@ -687,8 +718,11 @@ class ChartPanel(QFrame):
             return
         if count <= 4:
             positions = list(range(count))
-        else:
+        elif count <= 45:
             positions = [0, count // 2, count - 1]
+        else:
+            step = max(1, (count - 1) // 5)
+            positions = sorted({0, step, 2 * step, 3 * step, 4 * step, count - 1})
         axes.set_xticks(positions)
         axes.set_xticklabels(
             [labels[index] for index in positions],

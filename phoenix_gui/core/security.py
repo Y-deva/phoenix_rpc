@@ -83,6 +83,37 @@ def _unb64(text: str) -> bytes:
     return base64.b64decode(text.encode("ascii"), validate=True)
 
 
+def _validate_kdf(kdf: Any) -> None:
+    """Reject KDF parameters that could exhaust memory or CPU time."""
+    if kdf is None:
+        return
+    if not isinstance(kdf, Mapping):
+        raise VaultError("Поврежденные параметры KDF")
+    name = str(kdf.get("name", "scrypt")).lower()
+    try:
+        if name == "argon2id":
+            time_cost = int(kdf.get("time_cost", _ARGON2_TIME_COST))
+            memory = int(kdf.get("memory_cost", _ARGON2_MEMORY_COST))
+            lanes = int(kdf.get("parallelism", _ARGON2_PARALLELISM))
+            if not (1 <= time_cost <= 10 and 8192 <= memory <= 262144 and 1 <= lanes <= 8):
+                raise VaultError("Параметры Argon2 вне безопасных границ")
+        elif name == "scrypt":
+            n = int(kdf.get("n", SCRYPT_N))
+            r = int(kdf.get("r", SCRYPT_R))
+            p = int(kdf.get("p", SCRYPT_P))
+            if (
+                not (1024 <= n <= 1_048_576 and n & (n - 1) == 0)
+                or not (1 <= r <= 16)
+                or not (1 <= p <= 8)
+                or 128 * n * r > SCRYPT_MAXMEM
+            ):
+                raise VaultError("Параметры scrypt вне безопасных границ")
+        else:
+            raise VaultError("Неизвестный алгоритм KDF")
+    except (TypeError, ValueError) as exc:
+        raise VaultError("Параметры KDF повреждены") from exc
+
+
 def _hash_password(password: str, salt: bytes, kdf: Mapping[str, Any]) -> bytearray:
     """Derive a 32 byte key from the password using the stored KDF parameters."""
     if not isinstance(password, str):
@@ -341,6 +372,7 @@ class SecretVault:
             raise VaultError("Не удалось прочитать хранилище") from exc
         if not isinstance(raw, dict):
             raise VaultError("Поврежденный файл хранилища")
+        _validate_kdf(raw.get("kdf"))
         return raw
 
     def _write(self) -> None:

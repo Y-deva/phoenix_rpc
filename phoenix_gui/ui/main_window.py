@@ -11,6 +11,7 @@ from PyQt6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -167,12 +168,10 @@ class MainWindow(QMainWindow):
     # Language
     # ------------------------------------------------------------------
     def _start_translation_timer(self) -> None:
-        """Refresh translated dynamic labels while a foreign language is active."""
+        """Language changes are applied explicitly; no periodic rescans."""
         self._translation_timer = QTimer(self)
         self._translation_timer.setInterval(800)
         self._translation_timer.timeout.connect(self._retranslate_visible)
-        if self.translations.language != SOURCE_LANGUAGE:
-            self._translation_timer.start()
 
     def _retranslate_visible(self) -> None:
         """Translate the visible page after asynchronous data updates."""
@@ -245,6 +244,7 @@ class MainWindow(QMainWindow):
     def _build_sidebar(self) -> QWidget:
         """Create brand, navigation groups and daemon state."""
         sidebar = QFrame()
+        self.sidebar = sidebar
         sidebar.setObjectName("Sidebar")
         sidebar.setFixedWidth(236)
         layout = QVBoxLayout(sidebar)
@@ -320,6 +320,7 @@ class MainWindow(QMainWindow):
     def _build_header(self) -> QWidget:
         """Create title row with connection, sync and quick actions."""
         header = QFrame()
+        self.header = header
         header.setObjectName("Header")
         header.setFixedHeight(74)
         layout = QHBoxLayout(header)
@@ -393,6 +394,7 @@ class MainWindow(QMainWindow):
     def _build_footer(self) -> QWidget:
         """Create the compact status strip."""
         footer = QFrame()
+        self.footer = footer
         footer.setObjectName("StatusBar")
         layout = QHBoxLayout(footer)
         layout.setContentsMargins(20, 6, 18, 6)
@@ -478,6 +480,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     def navigate(self, page_id: str) -> None:
         """Show a page and update navigation, header and persistence."""
+        if self._locked:
+            return
         page = self._pages.get(page_id)
         if page is None:
             return
@@ -507,6 +511,12 @@ class MainWindow(QMainWindow):
     def current_page(self) -> Any:
         """Return the page currently visible in the stack."""
         return self.stack.currentWidget()
+
+    @property
+    def _locked(self) -> bool:
+        """True while the unlock overlay owns the window."""
+        overlay = getattr(self, "lock_overlay", None)
+        return bool(overlay is not None and overlay.isVisible())
 
     def refresh_current(self) -> None:
         """Refresh the active page and the connection state."""
@@ -848,6 +858,10 @@ class MainWindow(QMainWindow):
 
     def _periodic_refresh(self) -> None:
         """Refresh the active page and reconnect if needed."""
+        if self._locked:
+            return
+        if self._locked:
+            return
         if not self._online:
             self._check_connection()
             return
@@ -858,9 +872,11 @@ class MainWindow(QMainWindow):
 
     def _bind_shortcuts(self) -> None:
         """Register global keyboard shortcuts."""
+        self._shortcuts: list[QShortcut] = []
         for index, (page_id, _text, _icon) in enumerate(NAV_META, start=1):
             shortcut = QShortcut(QKeySequence(f"Alt+{index}"), self)
             shortcut.activated.connect(lambda key=page_id: self.navigate(key))
+            self._shortcuts.append(shortcut)
         self._shortcut("Ctrl+R", self.refresh_current)
         self._shortcut("F5", self.refresh_current)
         self._shortcut("Ctrl+Q", self._quit)
@@ -872,6 +888,8 @@ class MainWindow(QMainWindow):
         """Create and connect one window shortcut."""
         shortcut = QShortcut(QKeySequence(sequence), self)
         shortcut.activated.connect(callback)
+        if hasattr(self, "_shortcuts"):
+            self._shortcuts.append(shortcut)
         return shortcut
 
     def _show_shortcuts(self) -> None:
@@ -986,7 +1004,34 @@ class MainWindow(QMainWindow):
             self.navigate("settings")
             return
         self.settings.lock_vault()
+        if self._refresh_timer is not None:
+            self._refresh_timer.stop()
+        if self._parser_timer is not None:
+            self._parser_timer.stop()
+        if self._auto_lock_timer is not None:
+            self._auto_lock_timer.stop()
+        self.stack.setEnabled(False)
+        self.sidebar.setEnabled(False)
+        self.header.setEnabled(False)
+        self.footer.setEnabled(False)
+        if self._translation_timer is not None:
+            self._translation_timer.stop()
+        for shortcut in getattr(self, "_shortcuts", []):
+            shortcut.setEnabled(False)
+        service = getattr(self.context, "service", None)
+        client = getattr(service, "client", None)
+        if client is not None and hasattr(client, "wipe"):
+            try:
+                client.wipe()
+            except Exception:
+                pass
+        self.lock_overlay.setFocus()
+        for widget in QApplication.topLevelWidgets():
+            if isinstance(widget, QDialog) and widget.isVisible():
+                widget.reject()
         self._clear_sensitive_clipboard()
+        QApplication.clipboard().clear()
+        self._online = False
         self.show_lock_screen()
         self._update_tray_state()
         self.toast.info("Кошелёк заблокирован", title="Приватность")
@@ -997,6 +1042,18 @@ class MainWindow(QMainWindow):
             self.lock_overlay.set_error("Неверный пароль. Попробуйте ещё раз.")
             return
         self.lock_overlay.hide()
+        self.stack.setEnabled(True)
+        self.sidebar.setEnabled(True)
+        self.header.setEnabled(True)
+        self.footer.setEnabled(True)
+        for shortcut in getattr(self, "_shortcuts", []):
+            shortcut.setEnabled(True)
+        if self._refresh_timer is not None:
+            self._refresh_timer.start()
+        if self._parser_timer is not None:
+            self._parser_timer.start()
+        if self._auto_lock_timer is not None:
+            self._auto_lock_timer.start()
         self._last_activity = time.monotonic()
         self._rebuild_service()
         self._check_connection(manual=True)

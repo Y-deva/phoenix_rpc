@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -306,7 +307,7 @@ class MarketClient:
                 market_cap = float(item.get("market_cap") or 0.0)
             except (KeyError, TypeError, ValueError):
                 continue
-            if price <= 0:
+            if not math.isfinite(float(price)) or price <= 0:
                 continue
             points.append(
                 MarketPoint(day=day, price=price, volume=volume, market_cap=market_cap)

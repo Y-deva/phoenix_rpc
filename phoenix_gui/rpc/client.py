@@ -14,6 +14,7 @@ from typing import Any, Callable, Sequence
 
 import requests
 from requests.auth import HTTPBasicAuth
+from urllib.parse import urlparse
 
 Transport = Callable[[str, Sequence[Any]], Any]
 
@@ -62,6 +63,20 @@ class RPCClient:
         self.url = (url or "").rstrip("/")
         self.user = user or ""
         self.password = password or ""
+        if transport is None and self.url:
+            parsed = urlparse(self.url)
+            host = (parsed.hostname or "").lower()
+            loopback = {"127.0.0.1", "localhost", "::1"}
+            if (
+                parsed.scheme not in ("http", "https")
+                or parsed.username
+                or parsed.password
+                or host not in loopback
+            ):
+                raise ValueError(
+                    "Прокси должен быть локальным http(s)://127.0.0.1, "
+                    "localhost или [::1] без логина в URL"
+                )
         self.timeout = max(1.0, float(timeout))
         self._transport = transport
         self._local = threading.local()
@@ -91,11 +106,23 @@ class RPCClient:
             self._local.session = session
         return session
 
+    def wipe(self) -> None:
+        """Forget credentials and close the current session."""
+        session = getattr(self._local, "session", None)
+        if session is not None:
+            session.auth = None
+            session.close()
+            self._local.session = None
+        self.password = ""
+        self.user = ""
+
     def close(self) -> None:
         """Close the current thread's HTTP session."""
         session = getattr(self._local, "session", None)
         if session is not None:
+            session.auth = None
             session.close()
+            self._local.session = None
             self._local.session = None
 
     def call(self, method: str, params: Sequence[Any] | None = None) -> Any:
@@ -119,6 +146,7 @@ class RPCClient:
                 self.url,
                 data=json.dumps(payload).encode("utf-8"),
                 timeout=self.timeout,
+                allow_redirects=False,
             )
         except requests.exceptions.Timeout as exc:
             raise RPCConnectionError(
@@ -140,8 +168,10 @@ class RPCClient:
         try:
             data = response.json()
         except (ValueError, json.JSONDecodeError) as exc:
-            snippet = (response.text or "").strip()[:160]
-            raise RPCProtocolError(f"Backend returned invalid JSON: {snippet}") from exc
+            raise RPCProtocolError(
+                "Backend returned invalid JSON (the response body is not echoed "
+                "to avoid leaking credentials)"
+            ) from exc
         if not isinstance(data, dict):
             raise RPCProtocolError("Backend returned an unexpected response")
         error = data.get("error")

@@ -21,5 +21,7 @@ def test_index_wraps_and_handles_empty_frame_sets():
 
 def test_timer_interval_matches_the_screen(qapp, settings):
     coin = AsciiCoin(settings)
-    assert 8 <= coin._timer.interval() <= 34
+    # The timer follows the asset frame rate (content cadence), bounded by the
+    # monitor refresh rate; it must never spin faster than the content needs.
+    assert 16 <= coin._timer.interval() <= 200
     coin.deleteLater()

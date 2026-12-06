@@ -479,7 +479,7 @@ class OverviewPage(ScrollPage):
         if client is None or self._market_loading:
             return
         self._market_loading = True
-        days = max(7, int(self.settings.chart_days))
+        days = max(365, int(self.settings.chart_days))
         run_async(
             lambda: client.refresh(days),
             self._apply_market,
@@ -499,15 +499,18 @@ class OverviewPage(ScrollPage):
             series.volumes,
             self.tokens.get("accent", "#E6EAF0"),
         )
-        stamp = series.fetched_at.astimezone().strftime("%d.%m %H:%M")
+        try:
+            stamp = series.fetched_at.astimezone().strftime("%d.%m %H:%M")
+        except (AttributeError, TypeError, ValueError):
+            stamp = "--:--"
         state = "кэш" if series.stale else series.source
-        self.market_chart.set_subtitle(f"Цена и объём, USD · {state} · {stamp}")
-        prices = [value for value in series.prices if value > 0]
-        if prices:
-            first = prices[0]
-            change = (prices[-1] - first) / first * 100.0 if first else 0.0
+        problem = f" · {series.error}" if getattr(series, "error", "") else ""
+        self.market_chart.set_subtitle(f"Цена и объём, USD · {state} · {stamp}{problem}")
+        _days, last, change = self.market_chart.current_market_window()
+        if last:
+            suffix = f" · {series.error}" if getattr(series, "error", "") else ""
             self.market_note.setText(
-                f"NVC ≈ ${prices[-1]:.6f} · {change:+.1f}% за период · {state}"
+                f"NVC ≈ ${last:.6f} · {change:+.1f}% за период · {state}{suffix}"
             )
 
     def _toggle_market_expanded(self) -> None:
