@@ -9,8 +9,7 @@ HTTP-прокси `main.py`, который, в свою очередь, общ�
 
 Расширенный график курса: [chart-expanded.png](docs/screenshots/chart-expanded.png).
 
-Приватный режим: [скрытые данные](docs/screenshots/overview-privacy.png),
-[блокировка](docs/screenshots/lock-screen.png),
+Блокировка: [lock-screen.png](docs/screenshots/lock-screen.png),
 [раздел безопасности](docs/screenshots/settings-security.png),
 [подтверждение крупной транзакции](docs/screenshots/confirm-large-transaction.png).
 Старые снимки светлой темы: [светлая](docs/screenshots/overview-light.png),
@@ -203,12 +202,11 @@ novacoind (C++) -> main.py (Flask, JSON-RPC) -> phoenix_gui (PyQt6)
 - `phoenix_gui/rpc` - HTTP-клиент, модели ответов и сервисный слой;
 - `phoenix_gui/core` - деньги, валидация адресов, подбор входов, запуск
   демона, звуки, конфигурация и фоновые задачи; здесь же `security.py`
-  (хранилище секретов, антифишинг, маскирование), `history.py`
+  (хранилище секретов, антифишинг), `history.py`
   (SQLite-история баланса), `market.py` (котировки и кеш),
   `indicators.py` (18 индикаторов) и `ascii_art.py` (загрузка кадров монеты);
 - `phoenix_gui/assets/coin3d.txt` - предрендеренные кадры 3D-монеты;
-- `phoenix_gui/ui/widgets` - темы, иконки, таблицы, маски приватности,
-  поля, графики и тосты;
+- `phoenix_gui/ui/widgets` - темы, иконки, таблицы, поля, графики и тосты;
 - `phoenix_gui/ui/pages` - девять страниц приложения;
 - `phoenix_gui/ui/dialogs` - подтверждение отправки, детали транзакции,
   продвинутый график курса, справка по клавишам;
