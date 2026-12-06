@@ -719,29 +719,29 @@ def _frame_to_chars(
 
 
 def _schematic_pieces() -> list[tuple[float, float, float, float]]:
-    """Return the eleven disconnected plates: hoop + ten logo rectangles.
+    """Ten logotype plates laid out exactly like the reference artwork.
 
-    Every gap equals one bar width, and the hoop inner edge stands one bar
-    width away from the corner of the logotype bounding box.
+    Rows 1-2 are single long bars; rows 3-6 split into a long left bar and a
+    short right bar, each row shifted a little to the right.
     """
-    width = 0.10
-    inner = 1.0 - width
-    half = inner / math.sqrt(2.0)
-    pieces: list[tuple[float, float, float, float]] = []
     rows = (
-        (0.95, 0.55),
-        (0.75, 0.45),
-        (0.62, 0.38),
-        (0.50, 0.30),
-        (0.40, 0.24),
+        (-0.19, 0.62, None, None),
+        (-0.19, 0.62, None, None),
+        (-0.62, 0.19, 0.23, 0.62),
+        (-0.58, 0.23, 0.27, 0.60),
+        (-0.51, 0.29, 0.34, 0.60),
+        (-0.62, 0.19, 0.23, 0.62),
     )
-    step = 2.0 * width
-    for index, (left, right) in enumerate(rows):
-        y = half - width * 0.5 - index * step
-        lw = half * left
-        rw = half * right
-        pieces.append((-(half - lw * 0.5), y, lw * 0.5, width * 0.5))
-        pieces.append((half - rw * 0.5, y, rw * 0.5, width * 0.5))
+    height = 0.100
+    gap = 0.055
+    step = height + gap
+    top = (len(rows) * height + (len(rows) - 1) * gap) * 0.5
+    pieces: list[tuple[float, float, float, float]] = []
+    for index, (left0, left1, right0, right1) in enumerate(rows):
+        y = top - height * 0.5 - index * step
+        pieces.append(((left0 + left1) * 0.5, y, (left1 - left0) * 0.5, height * 0.5))
+        if right0 is not None:
+            pieces.append(((right0 + right1) * 0.5, y, (right1 - right0) * 0.5, height * 0.5))
     return pieces
 
 
@@ -801,12 +801,32 @@ def _render_schematic_frame(angle_deg: float, size: int) -> np.ndarray:
         hx = local_o[0] + t_cap * local_d[:, 0]
         hy = local_o[1] + t_cap * local_d[:, 1]
         rr = np.hypot(hx, hy)
-        ok = (t_cap > 0.0) & np.isfinite(t_cap) & (rr >= 0.90) & (rr <= 1.0)
+        ok = (t_cap > 0.0) & np.isfinite(t_cap) & (rr >= 0.88) & (rr <= 1.02)
         better = ok & (t_cap < best)
         if np.any(better):
             best[better] = t_cap[better]
             normal[better] = (axes_world.T @ np.asarray([0.0, 0.0, sign]))
             kind[better] = 1
+    # Outer wall of the rim: it connects the front and the back caps into
+    # one solid band with a rectangular cross-section.
+    a = local_d[:, 0] ** 2 + local_d[:, 1] ** 2
+    b = 2.0 * (local_o[0] * local_d[:, 0] + local_o[1] * local_d[:, 1])
+    c = local_o[0] ** 2 + local_o[1] ** 2 - 1.0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        disc = b * b - 4.0 * a * c
+        root = np.sqrt(np.maximum(disc, 0.0))
+        t_wall = (-b - root) / (2.0 * a)
+    wz = local_o[2] + t_wall * local_d[:, 2]
+    wall_ok = (disc > 0.0) & (a > 1e-9) & (t_wall > 0.0) & (np.abs(wz) <= half_z)
+    better = wall_ok & (t_wall < best)
+    if np.any(better):
+        best[better] = t_wall[better]
+        wx = local_o[0] + t_wall * local_d[:, 0]
+        wy = local_o[1] + t_wall * local_d[:, 1]
+        local_n = np.stack([wx, wy, np.zeros_like(wx)], axis=-1)
+        local_n /= np.maximum(np.linalg.norm(local_n, axis=1, keepdims=True), 1e-6)
+        normal[better] = local_n[better] @ axes_world.T
+        kind[better] = 1
     for piece in _schematic_pieces():
         trace(*piece)
 
