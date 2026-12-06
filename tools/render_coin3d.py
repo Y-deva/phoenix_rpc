@@ -34,7 +34,7 @@ TAN_HALF = 0.32                # coin fills most of the square canvas
 H_RIM = 1.10
 H_N = 0.70
 H_LOGO = 0.40
-LOGO_SCALE = 0.54
+LOGO_SCALE = 0.84
 RIM_EDGE = 0.90
 LOGO_PATH = Path(__file__).resolve().parents[1] / "nvc_logo.png"
 RIM_INNER = 0.88
@@ -344,7 +344,7 @@ def _render_frame(
     # rectangular cross-section (the side wall).
     cap = (kind == 2) | (kind == 3)
     ring = radius_px >= RIM_EDGE * RADIUS * 0.97
-    bars = relief > 0.62
+    bars = ink > 0.5
     keep = (kind == 1) | (cap & (ring | bars))
     hit = hit & keep
     color = np.where(hit, color, 0.0)
@@ -758,6 +758,13 @@ def _frame_to_ascii_wide(
     )
     ramp = COIN_RAMP
     value = np.clip((small - 0.03) * 1.15, 0.0, 1.0) ** 0.82
+    if np.any(covered):
+        # Keep the geometry intact but compress the tonal range so the lit
+        # metal stays inside a 20-60% band of the model instead of blowing out.
+        low = float(np.percentile(value[covered], 25.0))
+        high = float(np.percentile(value[covered], 75.0))
+        span = max(0.08, high - low)
+        value = np.clip((value - low) / span * 0.55 + 0.18, 0.0, 1.0)
     if ink is not None:
         ink_small = np.asarray(
             Image.fromarray(((ink > 0.5) * 255).astype(np.uint8), mode="L").resize(
