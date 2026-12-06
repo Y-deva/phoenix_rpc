@@ -180,9 +180,19 @@ class MarketClient:
 
     def load_cached(self) -> MarketSeries | None:
         """Return the cached series without touching the network."""
+        try:
+            stat = self.cache.path.stat()
+            key = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            key = None
+        if key is not None and getattr(self, "_memo_key", None) == key:
+            return getattr(self, "_memo_series", None)
         series = self.cache.load()
         if series is not None:
             series.stale = series.age_minutes > MAX_CACHE_AGE_MINUTES
+        if key is not None:
+            self._memo_key = key
+            self._memo_series = series
         return series
 
     def refresh(self, days: int = 30) -> MarketSeries:

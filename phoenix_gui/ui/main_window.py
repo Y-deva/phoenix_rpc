@@ -282,7 +282,7 @@ class MainWindow(QMainWindow):
             asset_path=Path(__file__).resolve().parents[1] / "assets" / "coin3d_sidebar.txt",
             parent=sidebar,
         )
-        self.ascii_coin.setFixedSize(228, 252)
+        self.ascii_coin.setFixedSize(196, 236)
         self.ascii_coin.setToolTip("NovaCoin")
         layout.addWidget(self.ascii_coin, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addSpacing(6)
@@ -860,7 +860,7 @@ class MainWindow(QMainWindow):
         """Refresh the active page and reconnect if needed."""
         if self._locked:
             return
-        if self._locked:
+        if self.isMinimized() or not self.isVisible():
             return
         if not self._online:
             self._check_connection()

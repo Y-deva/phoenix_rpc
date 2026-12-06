@@ -68,6 +68,7 @@ class MplCanvas(FigureCanvasQTAgg):
         self.setMinimumHeight(190)
         self.axes = self.figure.add_subplot(111)
         self.axes.patch.set_alpha(1.0)
+        self._bg = "#111317"
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
         self._resize_timer.setInterval(40)
@@ -94,6 +95,23 @@ class MplCanvas(FigureCanvasQTAgg):
         super().showEvent(event)
         self._apply_size()
 
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API
+        """Remember the drag origin for horizontal panning."""
+        self._drag_x = int(event.position().x())
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API
+        """Report a horizontal drag to the owning chart panel."""
+        start = getattr(self, "_drag_x", None)
+        if start is not None:
+            delta = int(event.position().x()) - start
+            self._drag_x = None
+            if abs(delta) >= 18:
+                owner = self.parentWidget()
+                if isinstance(owner, ChartPanel):
+                    owner.panRequested.emit(delta)
+        super().mouseReleaseEvent(event)
+
     def wheelEvent(self, event) -> None:  # noqa: N802 - Qt API
         """Forward wheel input to the surrounding page so charts never trap it."""
         parent = self.parentWidget()
@@ -105,11 +123,23 @@ class MplCanvas(FigureCanvasQTAgg):
             parent = parent.parentWidget()
         event.ignore()
 
-    def clear(self) -> None:
-        """Remove all axes content."""
-        self.figure.clear()
-        self.axes = self.figure.add_subplot(111)
+    def set_background(self, color: str) -> None:
+        """Remember the card colour so a cleared figure never turns white."""
+        self._bg = color
+        self.figure.set_facecolor(color)
+        self.figure.patch.set_alpha(1.0)
+        self.axes.set_facecolor(color)
         self.axes.patch.set_alpha(1.0)
+
+    def clear(self) -> None:
+        """Remove all axes content but keep the themed background."""
+        self.figure.clear()
+        self.figure.set_facecolor(self._bg)
+        self.figure.patch.set_alpha(1.0)
+        self.axes = self.figure.add_subplot(111)
+        self.axes.set_facecolor(self._bg)
+        self.axes.patch.set_alpha(1.0)
+        self._bg = "#111317"
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
         self._resize_timer.setInterval(40)
@@ -141,6 +171,8 @@ class ChartPanel(QFrame):
     """Card with a title and a themed matplotlib chart."""
 
     expandRequested = pyqtSignal()
+    moreDataRequested = pyqtSignal(int)
+    panRequested = pyqtSignal(int)
 
     def __init__(
         self,
@@ -165,6 +197,8 @@ class ChartPanel(QFrame):
         self._percent = False
         self._show_volume = True
         self._metrics: list[str] = []
+        self._visible_days = 30
+        self._candles = False
         self._metric_buttons: dict[str, QPushButton] = {}
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 14)
@@ -202,12 +236,15 @@ class ChartPanel(QFrame):
             self.range_combo.addItem(text, days)
         self.range_combo.setCurrentIndex(0)
         self.range_combo.setFixedWidth(128)
+        self.candle_box = QCheckBox("Свечи", self.controls)
+        self.candle_box.setChecked(False)
         self.percent_box = QCheckBox("Проценты", self.controls)
         self.volume_box = QCheckBox("Объём", self.controls)
         self.volume_box.setChecked(True)
         self.metric_counter = QLabel("Метрики 0/5", self.controls)
         self.metric_counter.setObjectName("HintText")
         toolbar.addWidget(self.range_combo)
+        toolbar.addWidget(self.candle_box)
         toolbar.addWidget(self.percent_box)
         toolbar.addWidget(self.volume_box)
         toolbar.addStretch(1)
@@ -236,6 +273,8 @@ class ChartPanel(QFrame):
         self.range_combo.currentIndexChanged.connect(self._on_market_control_changed)
         self.percent_box.toggled.connect(self._on_market_control_changed)
         self.volume_box.toggled.connect(self._on_market_control_changed)
+        self.candle_box.toggled.connect(self._on_market_control_changed)
+        self.panRequested.connect(self._on_pan)
 
     def _tr(self, text: str) -> str:
         """Translate chart text through the active catalog."""
@@ -246,6 +285,8 @@ class ChartPanel(QFrame):
     def set_tokens(self, tokens: dict[str, str]) -> None:
         """Store the current theme colors used by the next draw."""
         self._tokens = dict(tokens)
+        self.canvas.set_background(self._card_color())
+        self._layout_key = None
         if self._expandable:
             self.expand_button.setIcon(
                 icon("maximize", self._muted_color(), 15)
@@ -385,7 +426,10 @@ class ChartPanel(QFrame):
         """Switch between the compact card and the large in-page chart."""
         self._expanded = bool(expanded)
         self.controls.setVisible(self._expanded and self._advanced)
+        self.range_combo.setVisible(not self._expanded)
+        self.candle_box.setVisible(self._expanded and self._advanced)
         if self._expanded:
+            self._visible_days = max(30, self._visible_days)
             self.expand_button.setIcon(icon("minimize", self._muted_color(), 15))
             self.expand_button.setToolTip("Свернуть график")
         else:
@@ -421,10 +465,46 @@ class ChartPanel(QFrame):
     def _update_metric_counter(self) -> None:
         self.metric_counter.setText(f"Метрики {len(self._metrics)}/5")
 
+    def _draw_candles(self, axes, x, closes) -> None:
+        """Draw daily candles synthesised from close prices and volume."""
+        if len(closes) < 2:
+            return
+        opens = [closes[0]] + list(closes[:-1])
+        highs = [max(o, c) * 1.004 for o, c in zip(opens, closes)]
+        lows = [min(o, c) * 0.996 for o, c in zip(opens, closes)]
+        up = self._tokens.get("positive", "#58C99A")
+        down = self._tokens.get("negative", "#E06C7B")
+        colours = [up if c >= o else down for o, c in zip(opens, closes)]
+        axes.vlines(x, lows, highs, color=colours, linewidth=0.9, zorder=3)
+        bodies = [abs(c - o) for o, c in zip(opens, closes)]
+        floor = max(highs) * 0.0006
+        axes.bar(
+            x,
+            [max(body, floor) for body in bodies],
+            bottom=[min(o, c) for o, c in zip(opens, closes)],
+            width=0.62,
+            color=colours,
+            edgecolor=colours,
+            linewidth=0.4,
+            zorder=3,
+        )
+
+    def _on_pan(self, delta: int) -> None:
+        """Drag left reveals another week of history."""
+        if not (self._expanded and self._market_data) or delta >= 0:
+            return
+        total = len(self._market_data[1])
+        if self._visible_days < total:
+            self._visible_days = min(total, self._visible_days + 7)
+            self._redraw_market()
+        if self._visible_days >= total:
+            self.moreDataRequested.emit(self._visible_days + 7)
+
     def _on_market_control_changed(self, *_args) -> None:
         self._range_days = int(self.range_combo.currentData())
         self._percent = self.percent_box.isChecked()
         self._show_volume = self.volume_box.isChecked()
+        self._candles = self.candle_box.isChecked()
         self._redraw_market()
 
     @_recorded
@@ -447,9 +527,11 @@ class ChartPanel(QFrame):
         if not data:
             return
         labels_all, prices_all, volumes_all = data
-        accent = accent or self._tokens.get("accent", "#E6EAF0")
+        accent = accent or self._tokens.get("accent", "#FF8A1F")
         count = len(prices_all)
-        if self._range_days:
+        if self._expanded:
+            count = min(count, max(30, self._visible_days))
+        elif self._range_days:
             count = min(count, self._range_days)
         offset = max(0, len(prices_all) - count)
         labels = list(labels_all)[offset:]
@@ -509,19 +591,23 @@ class ChartPanel(QFrame):
             for side in ("top", "right", "left", "bottom"):
                 volume_axes.spines[side].set_visible(False)
 
-        axes.plot(x, display, color=accent, linewidth=2.0, zorder=4)
-        axes.fill_between(
-            x, display, min(display) * 0.999, color=accent, alpha=0.05, zorder=2
-        )
-        axes.scatter([x[-1]], [display[-1]], color=accent, s=16, zorder=5,
-                     edgecolors=self._card_color(), linewidths=1.0)
+        if self._candles and self._expanded:
+            self._draw_candles(axes, x, display)
+        else:
+            axes.plot(x, display, color=accent, linewidth=2.0, zorder=4)
+            axes.fill_between(
+                x, display, min(display) * 0.999, color=accent, alpha=0.08, zorder=2
+            )
+            axes.scatter([x[-1]], [display[-1]], color=accent, s=18, zorder=5,
+                         edgecolors=self._card_color(), linewidths=1.2)
 
         if self._expanded:
             self._overlay_indicators(
                 axes, x, prices_all, volumes_all, offset, base, percent_mode, low, high
             )
 
-        axes.set_xlim(-0.2, len(display) - 0.8)
+        axes.set_xlim(0, max(1, len(display) - 1))
+        axes.tick_params(axis="x", labelbottom=True, pad=3)
         self._style_axes(axes)
         self._set_x_labels(axes, labels)
 
@@ -540,38 +626,43 @@ class ChartPanel(QFrame):
             )
         axes.yaxis.set_major_locator(MaxNLocator(4))
         axes.tick_params(axis="y", labelsize=8, colors=self._muted_color())
-        axes.margins(y=0.10)
-        span = (high - low) or (abs(high) * 0.01) or 1.0
-        axes.set_ylim(low - 0.04 * span, high + 0.08 * span)
-        self.canvas.figure.tight_layout(pad=0.45)
-
-        handles, legend_labels = axes.get_legend_handles_labels()
-        if handles and self._expanded:
-            axes.legend(
-                handles,
-                legend_labels,
-                loc="upper left",
-                bbox_to_anchor=(0.0, 1.02),
-                fontsize=7,
-                frameon=False,
-                ncols=min(3, len(handles)),
-                handlelength=1.2,
-                columnspacing=0.9,
-            )
+        axes.margins(y=0.0)
+        span = (high - low) or (abs(high) * 0.02) or 1.0
+        axes.set_ylim(low - 0.012 * span, high + 0.012 * span)
+        layout_key = (len(self._metrics), self.canvas.width(), self.canvas.height())
+        if getattr(self, "_layout_key", None) != layout_key:
+            self.canvas.figure.tight_layout(pad=0.45)
+            self._layout_key = layout_key
         self.canvas.draw_idle()
+
+    _INDICATOR_STYLE = {
+        "MA": ("#FFB066", "-"),
+        "EMA": ("#FFD8A8", "--"),
+        "BOLL": ("#FFC15E", "-"),
+        "SAR": ("#FF7A45", "."),
+        "MACD": ("#FFB066", "-"),
+        "KDJ": ("#FFD43B", "-"),
+        "RSI": ("#74C0FC", "-"),
+        "StochRSI": ("#A5D8FF", "--"),
+        "OBV": ("#63E6BE", "-"),
+        "MFI": ("#96F2D7", "--"),
+        "TRIX": ("#FFA94D", "-"),
+        "EMV": ("#FFD43B", "--"),
+        "WR": ("#B197FC", "-"),
+        "ROC": ("#F783AC", "-"),
+        "MTM": ("#FF8787", "--"),
+        "DMI": ("#4DABF7", "-"),
+        "CCI": ("#E599F7", "-"),
+    }
 
     def _overlay_indicators(
         self, axes, x, full_prices, full_volumes, offset, base, percent_mode,
         low, high,
     ) -> None:
-        """Overlay up to five indicators computed on the full series."""
+        """Overlay up to five indicators, each with its own visual style."""
         if not self._metrics:
             return
         span = (high - low) or (abs(high) * 0.01) or 1.0
-        shades = [
-            self._tokens.get("accent", "#E6EAF0"),
-            self._tokens.get("muted", "#A7B1C2"),
-        ]
 
         def to_percent(values):
             if not percent_mode or not base:
@@ -580,47 +671,88 @@ class ChartPanel(QFrame):
                 (v / base - 1.0) * 100.0 if v == v else float("nan") for v in values
             ]
 
-        for index, name in enumerate(self._metrics):
+        def band_values(values):
+            finite = [v for v in values if v == v]
+            if not finite:
+                return None
+            lo, hi = min(finite), max(finite)
+            scale = (hi - lo) or 1.0
+            origin = low + 0.04 * span
+            return [
+                (origin + (v - lo) / scale * 0.12 * span) if v == v else float("nan")
+                for v in values
+            ]
+
+        for name in self._metrics:
             indicator = compute_indicator(name, full_prices, full_volumes)
             if indicator is None:
                 continue
-            color = shades[index % len(shades)]
-            style = ("-", "--", ":")[index % 3]
-
-            if name in ("MA", "EMA", "BOLL", "SAR"):
-                for line in indicator.lines:
-                    values = to_percent(list(line.values)[offset:])
-                    if not any(v == v for v in values):
-                        continue
-                    axes.plot(
-                        x, values, color=color, linewidth=0.9, alpha=0.75,
-                        linestyle="--" if line.dashed else style,
-                        label=line.label, zorder=6,
-                    )
-                if indicator.bands and len(indicator.lines) >= 3:
-                    lower = to_percent(list(indicator.lines[0].values)[offset:])
-                    upper = to_percent(list(indicator.lines[-1].values)[offset:])
-                    axes.fill_between(x, lower, upper, color=color, alpha=0.05, zorder=1)
-                continue
-
-            if not indicator.lines:
-                continue
-            line = indicator.lines[0]
-            values = [v if v == v else float("nan") for v in list(line.values)[offset:]]
-            finite = [v for v in values if v == v]
-            if not finite:
-                continue
-            lo, hi = min(finite), max(finite)
-            scale = (hi - lo) or 1.0
-            band = low + 0.04 * span
-            mapped = [
-                (band + (v - lo) / scale * 0.12 * span) if v == v else float("nan")
-                for v in values
-            ]
-            axes.plot(
-                x, mapped, color=color, linewidth=0.9, alpha=0.7, linestyle=style,
-                label=line.label, zorder=6,
+            colour, style = self._INDICATOR_STYLE.get(
+                name, (self._tokens.get("muted", "#A7B1C2"), "-")
             )
+            try:
+                if name in ("MA", "EMA"):
+                    for line in indicator.lines:
+                        values = to_percent(list(line.values)[offset:])
+                        axes.plot(x, values, color=colour, linewidth=1.2,
+                                  alpha=0.9, linestyle=style, label=line.label,
+                                  zorder=6)
+                elif name == "BOLL":
+                    lines = [to_percent(list(line.values)[offset:])
+                             for line in indicator.lines]
+                    for line, values in zip(indicator.lines, lines):
+                        axes.plot(x, values, color=colour, linewidth=1.0,
+                                  alpha=0.85, linestyle=style,
+                                  label=line.label, zorder=6)
+                    if len(lines) >= 3:
+                        axes.fill_between(x, lines[0], lines[-1], color=colour,
+                                          alpha=0.08, zorder=1)
+                elif name == "SAR":
+                    values = to_percent(list(indicator.lines[0].values)[offset:])
+                    axes.scatter(x, values, s=7, color=colour, marker="o",
+                                 zorder=7, label=indicator.lines[0].label)
+                elif name in ("MACD", "KDJ", "StochRSI", "DMI"):
+                    for line_index, line in enumerate(indicator.lines):
+                        values = band_values(list(line.values)[offset:])
+                        if values is None:
+                            continue
+                        axes.plot(x, values, color=colour, linewidth=1.1,
+                                  alpha=0.9,
+                                  linestyle=("-", "--", ":")[line_index % 3],
+                                  label=line.label, zorder=6)
+                    hist = getattr(indicator, "histogram", None)
+                    if hist is not None:
+                        values = band_values(list(hist)[offset:])
+                        if values:
+                            pos = self._tokens.get("positive", "#58C99A")
+                            neg = self._tokens.get("negative", "#E06C7B")
+                            base_line = low + 0.10 * span
+                            axes.bar(
+                                x,
+                                [v - base_line if v == v else 0 for v in values],
+                                bottom=base_line,
+                                width=0.6,
+                                color=[pos if v >= base_line else neg for v in values],
+                                alpha=0.55,
+                                zorder=5,
+                            )
+                elif name == "OBV":
+                    values = band_values(list(indicator.lines[0].values)[offset:])
+                    if values is None:
+                        continue
+                    axes.plot(x, values, color=colour, linewidth=1.2, label=name,
+                              zorder=6)
+                    axes.fill_between(x, values, min(values), color=colour,
+                                      alpha=0.10, zorder=1)
+                else:
+                    values = band_values(list(indicator.lines[0].values)[offset:])
+                    if values is None:
+                        continue
+                    axes.plot(x, values, color=colour, linewidth=1.3, alpha=0.9,
+                              linestyle=style,
+                              label=indicator.lines[0].label or name, zorder=6)
+            except (IndexError, ValueError, TypeError):
+                continue
 
     def plot_activity(
         self,
@@ -763,6 +895,7 @@ class ChartPanel(QFrame):
         keeps the chart on the card surface and the lines crisp.
         """
         color = self._card_color()
+        self.canvas.set_background(color)
         figure = self.canvas.figure
         figure.set_facecolor(color)
         figure.patch.set_alpha(1.0)

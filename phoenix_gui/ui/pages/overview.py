@@ -99,6 +99,7 @@ class OverviewPage(ScrollPage):
         self.market_chart.set_expandable(True)
         self.market_chart.enable_market_advanced()
         self.market_chart.expandRequested.connect(self._toggle_market_expanded)
+        self.market_chart.moreDataRequested.connect(self._extend_market)
         charts.addWidget(self.history_chart, 3)
         charts.addWidget(self.market_chart, 2)
         self.body.addWidget(self.charts_row)
@@ -156,7 +157,7 @@ class OverviewPage(ScrollPage):
         self.market_note.setObjectName("HintText")
         self.market_note.setWordWrap(True)
         card.add(self.market_note)
-        self.hero_spark = Sparkline(color=self.tokens.get("accent", "#E6EAF0"))
+        self.hero_spark = Sparkline(color=self.tokens.get("accent", "#FF8A1F"))
         self.hero_spark.setToolTip("Динамика общего баланса за последние 14 дней")
         card.add(self.hero_spark)
         buttons = QHBoxLayout()
@@ -235,7 +236,7 @@ class OverviewPage(ScrollPage):
             "0",
             "Неизрасходованные выходы",
             "coins",
-            self.tokens.get("accent", "#E6EAF0"),
+            self.tokens.get("accent", "#FF8A1F"),
         )
         self.utxo_card.setToolTip("Количество UTXO, доступных кошельку")
         self.utxo_card.clicked.connect(lambda: self.navigateRequested.emit("coins"))
@@ -443,7 +444,7 @@ class OverviewPage(ScrollPage):
         self.history_chart.plot_balance_history(
             [day.strftime("%d.%m") for day, _value in series],
             [value for _day, value in series],
-            self.tokens.get("accent", "#E6EAF0"),
+            self.tokens.get("accent", "#FF8A1F"),
         )
 
     def _history_series(self, days: int) -> list[float]:
@@ -473,6 +474,19 @@ class OverviewPage(ScrollPage):
         if cached is not None:
             self._apply_market(cached)
 
+    def _extend_market(self, days: int) -> None:
+        """Load a deeper market window when the user pans past the cache."""
+        client = self.context.market
+        if client is None:
+            return
+        target = max(365, int(days))
+        run_async(
+            lambda: client.refresh(target),
+            self._apply_market,
+            lambda _error: None,
+            lambda: None,
+        )
+
     def _refresh_market(self) -> None:
         """Fetch price and volume in the background without blocking balances."""
         client = self.context.market
@@ -497,7 +511,7 @@ class OverviewPage(ScrollPage):
             series.labels,
             series.prices,
             series.volumes,
-            self.tokens.get("accent", "#E6EAF0"),
+            self.tokens.get("accent", "#FF8A1F"),
         )
         try:
             stamp = series.fetched_at.astimezone().strftime("%d.%m %H:%M")
@@ -529,9 +543,12 @@ class OverviewPage(ScrollPage):
         self.history_chart.setVisible(not expanded)
         self.market_chart.set_expanded(expanded)
         if expanded:
-            self.market_chart.setMinimumHeight(560)
-            self.market_chart.setMaximumHeight(620)
-            self.market_chart.canvas.setFixedHeight(380)
+            available = max(460, self.scroll.viewport().height() - 150)
+            self.market_chart.setMinimumHeight(available)
+            self.market_chart.setMaximumHeight(available)
+            self.market_chart.canvas.setMinimumHeight(300)
+            self.market_chart.canvas.setMaximumHeight(16777215)
+            self.scroll.verticalScrollBar().setValue(0)
             self.market_chart.set_subtitle(
                 "Цена и объём · расширенный режим · метрики накладываются на график"
             )
@@ -566,7 +583,7 @@ class OverviewPage(ScrollPage):
             series.labels,
             series.prices,
             series.volumes,
-            self.tokens.get("accent", "#E6EAF0"),
+            self.tokens.get("accent", "#FF8A1F"),
         )
 
     def _on_setting_changed(self, key: str, value) -> None:
@@ -657,7 +674,7 @@ class OverviewPage(ScrollPage):
     def _render_sparkline(self) -> None:
         """Color the sparkline with the current accent."""
         self.hero_spark.set_values(
-            self._history_series(14), self.tokens.get("accent", "#E6EAF0")
+            self._history_series(14), self.tokens.get("accent", "#FF8A1F")
         )
 
     def _activity_series(self) -> tuple[list[str], list[float], list[float]]:

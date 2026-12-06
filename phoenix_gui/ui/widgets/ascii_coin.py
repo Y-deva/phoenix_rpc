@@ -10,7 +10,7 @@ or when the coin is switched off in Settings.
 from __future__ import annotations
 
 from PyQt6.QtCore import QElapsedTimer, QEvent, QRectF, Qt, QTimer
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPixmap
 from PyQt6.QtWidgets import QWidget
 
 from phoenix_gui.core.ascii_art import build_frames, load_coin_frames
@@ -36,6 +36,8 @@ class AsciiCoin(QWidget):
     ) -> None:
         """Create the backdrop; *settings* drives visibility and animation."""
         super().__init__(parent)
+        self._pix: QPixmap | None = None
+        self._pix_key: tuple | None = None
         self.setObjectName("AsciiCoin")
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
@@ -267,8 +269,19 @@ class AsciiCoin(QWidget):
         if layout is None:
             return
         font, baseline, line_height, scale, origin_x, origin_y, color = layout
+        cache_key = (
+            self._index, self.width(), self.height(), color.name(),
+            self._mono_family, self._half_blocks,
+        )
+        if cache_key == getattr(self, "_pix_key", None) and self._pix is not None:
+            painter = QPainter(self)
+            painter.drawPixmap(0, 0, self._pix)
+            painter.end()
+            return
+        pixmap = QPixmap(self.width(), self.height())
+        pixmap.fill(Qt.GlobalColor.transparent)
         frame = self._frames[self._index]
-        painter = QPainter(self)
+        painter = QPainter(pixmap)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         painter.translate(origin_x, origin_y)
         painter.scale(scale, scale)
@@ -284,4 +297,9 @@ class AsciiCoin(QWidget):
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 text,
             )
+        painter.end()
+        self._pix = pixmap
+        self._pix_key = cache_key
+        painter = QPainter(self)
+        painter.drawPixmap(0, 0, pixmap)
         painter.end()
