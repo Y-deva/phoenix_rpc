@@ -295,8 +295,6 @@ class MainWindow(QMainWindow):
         layout.addStretch(1)
         self.daemon_pill = Pill("Демон не запущен", "neutral")
         self.daemon_pill.setToolTip("Состояние процесса novacoind")
-        layout.addWidget(self.daemon_pill, 0, Qt.AlignmentFlag.AlignLeft)
-        layout.addSpacing(4)
         self.ascii_coin = AsciiCoin(
             self.settings,
             self.themes.tokens,
@@ -308,9 +306,15 @@ class MainWindow(QMainWindow):
         self.ascii_coin.setToolTip("NovaCoin")
         layout.addWidget(self.ascii_coin, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addSpacing(4)
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
+        status_row.setSpacing(8)
+        status_row.addWidget(self.daemon_pill, 0, Qt.AlignmentFlag.AlignVCenter)
+        status_row.addStretch(1)
         self.version_label = QLabel(f"Версия {__version__}")
         self.version_label.setObjectName("Faint")
-        layout.addWidget(self.version_label)
+        status_row.addWidget(self.version_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(status_row)
         return sidebar
 
     def _add_nav_section(

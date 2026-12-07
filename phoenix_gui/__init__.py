@@ -6,6 +6,6 @@ imports the proxy's cryptography stack, so it can run in its own virtual
 environment.
 """
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 __app_name__ = "Phoenix Wallet"
 __organization__ = "Phoenix"
