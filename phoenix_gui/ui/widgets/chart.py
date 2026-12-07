@@ -123,7 +123,7 @@ class MplCanvas(FigureCanvasQTAgg):
         self.unsetCursor()
         owner = self.parentWidget()
         if isinstance(owner, ChartPanel):
-            owner.panFinished()
+            owner.pan_finished()
         super().mouseReleaseEvent(event)
 
     def wheelEvent(self, event) -> None:  # noqa: N802 - Qt API

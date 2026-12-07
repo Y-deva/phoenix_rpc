@@ -71,8 +71,13 @@ class Motion(QObject):
             self._app.removeEventFilter(self)
             self._app = None
         for animation in list(self._animations.values()):
-            animation.stop()
-            animation.deleteLater()
+            try:
+                animation.stop()
+                animation.deleteLater()
+            except RuntimeError:
+                # The C++ object can already be gone when the window is
+                # destroyed before the animation finishes.
+                pass
         self._animations.clear()
         self._effects.clear()
         self._hovered.clear()

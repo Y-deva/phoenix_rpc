@@ -282,3 +282,33 @@ def test_coin_selection_survives_refresh(window, qtbot):
         page.table.item(row, 0).checkState() for row in range(page.table.rowCount())
     ]
     assert states.count(Qt.CheckState.Checked) == 2
+
+
+def test_chart_pan_release_does_not_raise(window, qtbot):
+    """Dragging and releasing the market chart must not raise."""
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+
+    window.navigate("overview")
+    page = window.current_page
+    page._toggle_market_expanded()
+    qtbot.wait(120)
+    canvas = page.market_chart.canvas
+    canvas._drag_x = None
+    canvas.mousePressEvent(
+        type("E", (), {"position": lambda self: QPoint(50, 50), "buttons": lambda self: Qt.MouseButton.LeftButton, "button": lambda self: Qt.MouseButton.LeftButton})()
+    )
+    canvas.mouseMoveEvent(
+        type("E", (), {"position": lambda self: QPoint(10, 50), "buttons": lambda self: Qt.MouseButton.LeftButton})()
+    )
+    canvas.mouseReleaseEvent(
+        type("E", (), {"position": lambda self: QPoint(10, 50), "button": lambda self: Qt.MouseButton.LeftButton})()
+    )
+    assert page.market_chart._window_offset >= 0
+
+
+def test_motion_shutdown_survives_deleted_animations(window):
+    """Shutdown must tolerate animations whose C++ objects are already gone."""
+    motion = window._motion
+    motion.shutdown()
+    motion.shutdown()
